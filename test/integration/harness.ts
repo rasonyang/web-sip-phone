@@ -1,7 +1,8 @@
 import { expect, vi } from "vitest";
 import type { OffscreenStatus, RuntimeConfig } from "../../src/shared/messages.js";
 import { SipRuntime, type UaDelegate, type UaFactory } from "../../src/offscreen/sip-runtime.js";
-import { Registerer, UserAgent } from "sip.js";
+import { UserAgent } from "sip.js";
+import { DelegatingRegisterer } from "../../src/offscreen/sipjs-adapter.js";
 import { MockTransport } from "./mock-transport.js";
 import { fakeSdhFactory } from "./fake-sdh.js";
 import { header, isRequest, replyTo } from "./sip-fixtures.js";
@@ -35,7 +36,7 @@ export function testUaFactory(): UaFactory {
           onInvite: (invitation) => delegate.onInvite(invitation)
         }
       });
-      return { ua, registerer: new Registerer(ua) };
+      return { ua, registerer: new DelegatingRegisterer(ua) };
     }
   };
 }

@@ -170,13 +170,20 @@ tab's URL against Allow Sites before acting on it. Every message in both directi
 | `type` | Fields |
 | --- | --- |
 | `hello` | `nonce` (echoed), `extensionVersion`, `extensionId`, `protocolVersion` |
-| `state` | `registration`, `account`, `sipDomain`, `credentialSource`, `provisionStatus`, `microphone`, `error` |
+| `state` | `registration`, `account`, `sipDomain`, `credentialSource`, `provisionStatus`, `microphone`, `error`, `registrationFailure`, `sipStatus` |
 
 `registration` is `UNREGISTERED | REGISTERING | REGISTERED | FAILED`; `credentialSource` is
 `NONE | MANUAL | PROVISIONED`; `provisionStatus` is `NONE | ACTIVE | OVERRIDDEN` (what the extension
 *holds*: `OVERRIDDEN` means a provisioned credential is held but the user's manual account is applied,
 and a page must not re-provision on it); `microphone` is `UNKNOWN | GRANTED | DENIED`; `error` is
-`null | REGISTRATION_FAILED | WSS_LOST | MIC_UNAVAILABLE | MEDIA_FAILED`. A `state` message is sent
+`null | REGISTRATION_FAILED | WSS_LOST | MIC_UNAVAILABLE | MEDIA_FAILED`. `registrationFailure` is `null | CREDENTIAL_REJECTED | SERVER_REFUSED | NOT_SENT` and is non-null only
+while `error` is `REGISTRATION_FAILED`; `sipStatus` is the SIP status of the rejected REGISTER, or
+`null` when there was no response. `CREDENTIAL_REJECTED` (a final 401/403/407) means the server refused
+the credential: a page that provisioned it (`credentialSource: "PROVISIONED"`) should mint and
+`provision` a new one. `SERVER_REFUSED` (a 503, another 4xx/5xx/6xx) and `NOT_SENT` (the server could not
+be reached) are not the credential's fault; leave them alone, the phone retries by itself with growing
+delays (design.md §6.6). (`registrationFailure` and `sipStatus` were added after the first v1 build,
+like `provisionStatus`.) A `state` message is sent
 on every change and once immediately after the `hello` reply. The content script also posts the
 current state unsolicited as soon as it has one (typically before the page sends `hello`), so a
 page may treat any `state` it sees as authoritative. It never contains `a1Hash`.

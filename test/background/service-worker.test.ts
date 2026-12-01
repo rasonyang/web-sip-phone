@@ -281,7 +281,7 @@ describe("status detail relay", () => {
         registrationExpiresAt: 1_770_000_600_000,
         reconnect: { attempt: 4, nextAttemptAt: 1_770_000_016_000 },
         micDeviceLabel: "Studio Mic",
-        lastError: { code: "REGISTRATION_FAILED", reasonPhrase: "403 Forbidden" }
+        lastError: { code: "REGISTRATION_FAILED", reasonPhrase: "403 Forbidden", failure: "CREDENTIAL_REJECTED", sipStatus: 403 }
       }),
       {},
       () => {}
@@ -295,7 +295,7 @@ describe("status detail relay", () => {
       expect(details.registrationExpiresAt).toBe(1_770_000_600_000);
       expect(details.reconnect).toEqual({ attempt: 4, nextAttemptAt: 1_770_000_016_000 });
       expect(details.micDeviceLabel).toBe("Studio Mic");
-      expect(details.lastError).toEqual({ code: "REGISTRATION_FAILED", reasonPhrase: "403 Forbidden" });
+      expect(details.lastError).toEqual({ code: "REGISTRATION_FAILED", reasonPhrase: "403 Forbidden", failure: "CREDENTIAL_REJECTED", sipStatus: 403 });
     }
     expect(stateFor(1)).toEqual(stateFor(2));
     // The password never reaches a page, whatever else does.

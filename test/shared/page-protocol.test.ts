@@ -224,7 +224,9 @@ describe("toPageState", () => {
       "credentialSource",
       "provisionStatus",
       "microphone",
-      "error"
+      "error",
+      "registrationFailure",
+      "sipStatus"
     ]);
     expect(out.source).toBe(EXTENSION_SOURCE);
     expect(out.protocolVersion).toBe(PROTOCOL_VERSION);
@@ -243,6 +245,43 @@ describe("toPageState", () => {
     expect(json).not.toContain("a1Hash");
     expect(json).not.toContain("deadbeef");
     expect(json).not.toContain("hunter2");
+  });
+});
+
+describe("toPageState registration failure", () => {
+  const failed = (failure: "CREDENTIAL_REJECTED" | "SERVER_REFUSED" | "NOT_SENT", sipStatus: number | null) =>
+    toPageState(
+      state({ registration: "down" }, "REGISTRATION_FAILED", {
+        ...EMPTY_DETAILS,
+        credentialSource: "PROVISIONED",
+        lastError: { code: "REGISTRATION_FAILED", reasonPhrase: "403 Forbidden (secret words)", failure, sipStatus }
+      })
+    );
+
+  it.each<["CREDENTIAL_REJECTED" | "SERVER_REFUSED" | "NOT_SENT", number | null]>([
+    ["CREDENTIAL_REJECTED", 403],
+    ["SERVER_REFUSED", 503],
+    ["NOT_SENT", null]
+  ])("tells %s (status %s) from the other causes", (failure, sipStatus) => {
+    const out = failed(failure, sipStatus);
+    expect(out.error).toBe("REGISTRATION_FAILED");
+    expect(out.registration).toBe("FAILED");
+    expect(out.credentialSource).toBe("PROVISIONED");
+    expect(out.registrationFailure).toBe(failure);
+    expect(out.sipStatus).toBe(sipStatus);
+  });
+
+  it("never lets the reason phrase out", () => {
+    expect(JSON.stringify(failed("CREDENTIAL_REJECTED", 403))).not.toContain("secret words");
+  });
+
+  it("is null when nothing failed, and when the displayed error is another one", () => {
+    expect(toPageState(state({ registration: "up" }, null))).toMatchObject({ registrationFailure: null, sipStatus: null });
+    const stale = state({ registration: "up" }, "MEDIA_FAILED", {
+      ...EMPTY_DETAILS,
+      lastError: { code: "REGISTRATION_FAILED", reasonPhrase: "x", failure: "CREDENTIAL_REJECTED", sipStatus: 403 }
+    });
+    expect(toPageState(stale)).toMatchObject({ error: "MEDIA_FAILED", registrationFailure: null, sipStatus: null });
   });
 });
 

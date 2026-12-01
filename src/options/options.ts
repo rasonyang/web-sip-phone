@@ -1,7 +1,7 @@
 import { clearAccount, loadConfig, saveConfig } from "../background/config-store.js";
 import type { AccountConfig } from "../shared/config.js";
 import { isMsg, type Msg, type TabState } from "../shared/messages.js";
-import { EMPTY_DETAILS, IDLE_LINK, RuntimeState, type DisplayState } from "../shared/state.js";
+import { EMPTY_DETAILS, IDLE_LINK, RuntimeState, type DisplayState, type RegistrationFailure } from "../shared/state.js";
 import { allowSiteInputError, normalizeHostname, originPatterns } from "../shared/allow-sites.js";
 import { parseServerAddress, serverWarningText } from "../shared/server-address.js";
 import { MIC_CONSTRAINTS } from "../offscreen/media.js";
@@ -130,6 +130,19 @@ function localTime(at: number): string {
   return new Date(at).toLocaleTimeString();
 }
 
+function provisionedFailureWarning(failure: RegistrationFailure | null): string {
+  switch (failure) {
+    case "CREDENTIAL_REJECTED":
+      return "The server rejected the provisioned credential. Waiting for a new one from the page; reload the page if it does not arrive.";
+    case "SERVER_REFUSED":
+      return "The server is refusing registrations. The provisioned credential is not the problem; retrying automatically.";
+    case "NOT_SENT":
+      return "Could not reach the server to register. Retrying automatically.";
+    default:
+      return "Registration with the provisioned credential failed.";
+  }
+}
+
 /**
  * Pure view model for the Account section, so the state table can be tested without a DOM.
  * Mirrors design.md §5.1 "Account section states" and its auto-expand list.
@@ -150,7 +163,7 @@ export function accountSectionView(state: DisplayState): AccountSectionView {
       : d.provisionFault === "INVALID"
         ? "The page sent an unusable credential."
         : d.credentialSource === "PROVISIONED" && state.error === "REGISTRATION_FAILED"
-          ? "Registration with the provisioned credential failed."
+          ? provisionedFailureWarning(d.lastError?.failure ?? null)
           : d.manualOverride
             ? "A manual account is overriding the provisioned credential."
             : null;
@@ -387,6 +400,23 @@ async function initAccount(): Promise<void> {
   renderAccountSection();
 }
 
+/** The status line under the account: only a manual credential has "values above" to check. */
+function registrationFailedStatus(state: DisplayState): string {
+  const fault = state.details.lastError;
+  const failure = fault?.code === "REGISTRATION_FAILED" ? fault.failure : null;
+  const reason = fault?.reasonPhrase ? ` (${fault.reasonPhrase})` : "";
+  if (failure === "SERVER_REFUSED") {
+    return `The server is refusing registrations${reason}`;
+  }
+  if (failure === "NOT_SENT") {
+    return "Could not reach the server to register";
+  }
+  if (failure === "CREDENTIAL_REJECTED" && state.details.credentialSource === "PROVISIONED") {
+    return `The server rejected the provisioned credential${reason}`;
+  }
+  return "Registration failed — check the values above";
+}
+
 /**
  * Apply a broadcast display state: the registration status line — which is never hidden by the
  * disclosure — plus the provisioning banner and the manual-credential disclosure.
@@ -398,7 +428,7 @@ export function applyDisplayState(state: DisplayState): void {
     runtime === RuntimeState.Ready
       ? "Registered"
       : runtime === RuntimeState.RegistrationFailed
-        ? "Registration failed — check the values above"
+        ? registrationFailedStatus(state)
         : runtime === RuntimeState.InactiveNoAllowedSite
           ? "Idle (no Allow Site page open)"
           : runtime === RuntimeState.Unconfigured

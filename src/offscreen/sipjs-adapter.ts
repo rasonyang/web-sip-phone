@@ -1,6 +1,35 @@
-import { Registerer, UserAgent } from "sip.js";
+import { Registerer, RequestPendingError, UserAgent, type RegistererRegisterOptions } from "sip.js";
 import type { RuntimeConfig } from "../shared/messages.js";
 import type { UaDelegate, UaFactory } from "./sip-runtime.js";
+
+type RegisterResult = Awaited<ReturnType<Registerer["register"]>>;
+
+/**
+ * SIP.js re-registers by itself at 99 % of the granted expiry (and again after a 423) by calling
+ * `this.register()` with no options, so the outcome of that REGISTER would reach nobody. This
+ * subclass overrides `register` itself, which those internal calls dispatch to, and re-applies
+ * the last request delegate when none is given: every REGISTER outcome, refreshes included,
+ * reaches the runtime's accept/reject handling.
+ */
+export class DelegatingRegisterer extends Registerer {
+  private lastDelegate: RegistererRegisterOptions["requestDelegate"];
+
+  override register(options: RegistererRegisterOptions = {}): Promise<RegisterResult> {
+    if (options.requestDelegate) {
+      this.lastDelegate = options.requestDelegate;
+    } else if (this.lastDelegate) {
+      options = { ...options, requestDelegate: this.lastDelegate };
+    }
+    // A caller that collides with a request still in flight is not a failure: the in-flight
+    // one will answer through its own delegate.
+    return super.register(options).catch((e: unknown) => {
+      if (e instanceof RequestPendingError) {
+        return undefined as unknown as RegisterResult;
+      }
+      throw e;
+    });
+  }
+}
 
 export const realUaFactory: UaFactory = {
   create(config: RuntimeConfig, delegate: UaDelegate) {
@@ -44,7 +73,7 @@ export const realUaFactory: UaFactory = {
       upstream?.(message);
     };
 
-    const registerer = new Registerer(ua);
+    const registerer = new DelegatingRegisterer(ua);
     return { ua, registerer };
   }
 };
