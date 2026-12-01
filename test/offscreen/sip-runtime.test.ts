@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OffscreenStatus, RuntimeConfig } from "../../src/shared/messages.js";
 import { CallState } from "../../src/shared/state.js";
 import {
+  classifyRegisterRejection,
   parseExpiresSeconds,
   SipRuntime,
   type ResponseLike,
@@ -110,12 +111,26 @@ let rejectRegister = false;
 // the test can fire it manually, later, on a controllable schedule. Inert for every other test.
 let manualRegister = false;
 
+/** Opt-in: register() rejects, as when the request could not be sent at all. */
+let registerThrows = false;
+
+type RequestDelegate = { onAccept?: (r?: ResponseLike) => void; onReject?: (r?: ResponseLike) => void };
+
 class FakeRegisterer implements RegistererLike {
   registers = 0;
   unregisters = 0;
+  /** Time of every register() call, to check the retry schedule. */
+  times: number[] = [];
+  /** Like the real adapter: the last delegate is re-applied to refreshes SIP.js sends itself. */
+  lastDelegate: RequestDelegate | undefined;
+  stateListeners: Array<(state: string) => void> = [];
+  stateChange = { addListener: (l: (state: string) => void) => void this.stateListeners.push(l) };
   pendingRegisters: Array<{ fireAccept: () => void; fireReject: () => void }> = [];
-  register(opts?: { requestDelegate?: { onAccept?: (r?: ResponseLike) => void; onReject?: (r?: ResponseLike) => void } }) {
+  register(opts?: { requestDelegate?: RequestDelegate }) {
     this.registers++;
+    this.times.push(Date.now());
+    if (opts?.requestDelegate) this.lastDelegate = opts.requestDelegate;
+    if (registerThrows) return Promise.reject(new Error("send failed"));
     if (manualRegister) {
       return new Promise<void>((resolve) => {
         this.pendingRegisters.push({
@@ -133,6 +148,13 @@ class FakeRegisterer implements RegistererLike {
     if (rejectRegister) opts?.requestDelegate?.onReject?.(registerResponse);
     else opts?.requestDelegate?.onAccept?.(registerResponse);
     return Promise.resolve();
+  }
+  /** SIP.js's own re-REGISTER near expiry: no options, the answer reaches the last delegate. */
+  refresh(outcome: "accept" | "reject", res?: ResponseLike) {
+    this.registers++;
+    this.times.push(Date.now());
+    if (outcome === "accept") this.lastDelegate?.onAccept?.(res);
+    else this.lastDelegate?.onReject?.(res);
   }
   unregister() { this.unregisters++; return Promise.resolve(); }
 }
@@ -175,6 +197,7 @@ beforeEach(() => {
   micLevel_ = null;
   registerResponse = undefined;
   rejectRegister = false;
+  registerThrows = false;
   manualRegister = false;
   micAcquireOk = true;
   micAcquireCalls = 0;
@@ -392,11 +415,16 @@ describe("registration failure is never terminal", () => {
     expect(last().errors).not.toContain("REGISTRATION_FAILED");
   });
 
-  it("keeps retrying on a 30s cadence while rejections continue", async () => {
+  it("keeps retrying, with growing delays, while rejections continue", async () => {
     rejectRegister = true;
     const rt = makeRuntime();
     await rt.start(CONFIG);
-    await vi.advanceTimersByTimeAsync(2 * 30000 + 200);
+    // A rejection with no response is NOT_SENT: 30 s, then 60 s (design §6.6).
+    await vi.advanceTimersByTimeAsync(30000 + 200);
+    expect(registerer.registers).toBe(2);
+    await vi.advanceTimersByTimeAsync(30000 + 200);
+    expect(registerer.registers).toBe(2);
+    await vi.advanceTimersByTimeAsync(30000 + 200);
     expect(registerer.registers).toBe(3);
     expect(last().errors).toContain("REGISTRATION_FAILED");
   });
@@ -737,7 +765,12 @@ describe("status payload for the panel", () => {
     registerResponse = response({}, 403, "Forbidden");
     const rt = makeRuntime();
     await rt.start(CONFIG);
-    expect(last().lastError).toEqual({ code: "REGISTRATION_FAILED", reasonPhrase: "403 Forbidden" });
+    expect(last().lastError).toEqual({
+      code: "REGISTRATION_FAILED",
+      reasonPhrase: "403 Forbidden",
+      failure: "CREDENTIAL_REJECTED",
+      sipStatus: 403
+    });
     expect(last().registrationExpiresAt).toBeNull();
     // The re-register countdown is already on the status that reported the failure.
     expect(last().reconnect?.nextAttemptAt).toBe(Date.now() + 30_000);
@@ -763,7 +796,7 @@ describe("status payload for the panel", () => {
     ua.delegate.onDisconnect(new Error("wss dropped"));
     await vi.advanceTimersByTimeAsync(60_000);
     expect(last().errors).toContain("CONNECTION_LOST");
-    expect(last().lastError).toEqual({ code: "CONNECTION_LOST", reasonPhrase: "down" });
+    expect(last().lastError).toEqual({ code: "CONNECTION_LOST", reasonPhrase: "down", failure: null, sipStatus: null });
   });
 
   it("reports the fault the UI will show, not the most recent one", async () => {
@@ -771,7 +804,12 @@ describe("status payload for the panel", () => {
     const rt = makeRuntime();
     await rt.start(CONFIG);
     // MICROPHONE_BLOCKED outranks everything else (design §16.5), so it owns the reason slot.
-    expect(last().lastError).toEqual({ code: "MICROPHONE_BLOCKED", reasonPhrase: "permission not granted" });
+    expect(last().lastError).toEqual({
+      code: "MICROPHONE_BLOCKED",
+      reasonPhrase: "permission not granted",
+      failure: null,
+      sipStatus: null
+    });
   });
 
   it("passes the meter's level through, and clears everything on stop", async () => {
@@ -824,7 +862,12 @@ describe("provisioned credential source", () => {
     expect(last().phase).toBe("stopped");
     expect(last().errors).toContain("MICROPHONE_BLOCKED");
     expect(last().link.microphone).toBe("blocked");
-    expect(last().lastError).toEqual({ code: "MICROPHONE_BLOCKED", reasonPhrase: "microphone unavailable" });
+    expect(last().lastError).toEqual({
+      code: "MICROPHONE_BLOCKED",
+      reasonPhrase: "microphone unavailable",
+      failure: null,
+      sipStatus: null
+    });
   });
 
   it("registers by itself once the microphone grant arrives", async () => {
@@ -1016,6 +1059,8 @@ describe("a UA the factory refuses to build", () => {
     expect(last().phase).toBe("stopped");
     expect(last().errors).toContain("REGISTRATION_FAILED");
     expect(last().lastError?.reasonPhrase).toContain("bad sip uri");
+    expect(last().lastError?.failure).toBe("NOT_SENT");
+    expect(last().lastError?.sipStatus).toBeNull();
     expect(last().link.registration).toBe("down");
   });
 
@@ -1267,5 +1312,364 @@ describe("microphone permission changes while running", () => {
     micGrantHandler!("granted");
     await settle();
     expect(factoryCalls).toBe(1);
+  });
+});
+
+describe("REGISTER failure classification", () => {
+  it.each<[number | undefined, string, number | null]>([
+    [401, "CREDENTIAL_REJECTED", 401],
+    [403, "CREDENTIAL_REJECTED", 403],
+    [407, "CREDENTIAL_REJECTED", 407],
+    [404, "SERVER_REFUSED", 404],
+    [408, "SERVER_REFUSED", 408],
+    [500, "SERVER_REFUSED", 500],
+    [503, "SERVER_REFUSED", 503],
+    [603, "SERVER_REFUSED", 603],
+    [undefined, "NOT_SENT", null]
+  ])("status %s is %s", (status, cause, sipStatus) => {
+    const f = classifyRegisterRejection(status === undefined ? undefined : response({}, status, "x"));
+    expect(f.cause).toBe(cause);
+    expect(f.status).toBe(sipStatus);
+  });
+
+  it.each([
+    ["120", 120],
+    ["0", 0],
+    ["120 (back soon)", 120],
+    ["soon", null],
+    ["-5", null],
+    [undefined, null]
+  ])("reads Retry-After %s as %s seconds", (header, seconds) => {
+    const headers: Record<string, string> = header === undefined ? {} : { "retry-after": header };
+    expect(classifyRegisterRejection(response(headers, 503, "Service Unavailable")).retryAfterS).toBe(seconds);
+  });
+
+  it("a REGISTER that could not be sent is NOT_SENT with no status", async () => {
+    registerThrows = true;
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    expect(last().lastError).toMatchObject({ code: "REGISTRATION_FAILED", failure: "NOT_SENT", sipStatus: null });
+  });
+});
+
+describe("REGISTER retry schedule", () => {
+  const reject = (status: number, reason: string, headers: Record<string, string> = {}) => {
+    rejectRegister = true;
+    registerResponse = response(headers, status, reason);
+  };
+  /** Gaps between consecutive REGISTERs, in seconds. */
+  const gaps = () => registerer.times.slice(1).map((t, i) => (t - registerer.times[i]) / 1000);
+
+  it("a rejected credential backs off 30 s, 2 min, 5 min, then every 10 min", async () => {
+    reject(403, "Forbidden");
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    await vi.advanceTimersByTimeAsync(40 * 60_000);
+    expect(gaps().slice(0, 6)).toEqual([30, 120, 300, 600, 600, 600]);
+  });
+
+  it("a server that refuses or is unreachable backs off 30 s, 60 s, 2 min, then every 5 min", async () => {
+    reject(503, "Service Unavailable");
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(gaps().slice(0, 6)).toEqual([30, 60, 120, 300, 300, 300]);
+  });
+
+  it("sends at most 4 REGISTERs in the first ten minutes and 1 per ten minutes after", async () => {
+    reject(403, "Forbidden");
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    const t0 = Date.now();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(registerer.registers).toBe(4);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(registerer.registers).toBe(5);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(registerer.registers).toBe(6);
+    expect(registerer.times.map((t) => (t - t0) / 1000)).toEqual([0, 30, 150, 450, 1050, 1650]);
+  });
+
+  it("jitter only ever adds to the delay", async () => {
+    reject(403, "Forbidden");
+    vi.spyOn(Math, "random").mockReturnValue(0.99);
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    const wait = last().reconnect!.nextAttemptAt - Date.now();
+    expect(wait).toBeGreaterThanOrEqual(30_000);
+    expect(wait).toBeLessThanOrEqual(39_000);
+  });
+
+  it("a change of cause never speeds the ladder up", async () => {
+    reject(403, "Forbidden");
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    await vi.advanceTimersByTimeAsync(30_000); // 2nd REGISTER, rejected: next is 2 min
+    reject(503, "Service Unavailable");
+    await vi.advanceTimersByTimeAsync(120_000); // 3rd REGISTER, now a 503: step 3 of the server ladder
+    expect(registerer.registers).toBe(3);
+    expect(last().reconnect).toEqual({ attempt: 3, nextAttemptAt: Date.now() + 120_000 });
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(registerer.registers).toBe(3);
+  });
+
+  it("an accepted REGISTER resets the ladder", async () => {
+    reject(403, "Forbidden");
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    await vi.advanceTimersByTimeAsync(30_000);
+    rejectRegister = false;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(last().phase).toBe("ready");
+    reject(403, "Forbidden");
+    registerer.refresh("reject", registerResponse);
+    expect(last().reconnect?.nextAttemptAt).toBe(Date.now() + 30_000);
+    expect(last().reconnect?.attempt).toBe(1);
+  });
+
+  it("the countdown shows a Retry-After that outlasts the ladder step", async () => {
+    reject(503, "Service Unavailable", { "retry-after": "120" });
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    expect(last().reconnect).toEqual({ attempt: 1, nextAttemptAt: Date.now() + 120_000 });
+  });
+
+  it("a Retry-After shorter than the ladder step does not shorten it", async () => {
+    reject(403, "Forbidden", { "retry-after": "5" });
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    expect(last().reconnect?.nextAttemptAt).toBe(Date.now() + 30_000);
+  });
+
+  it("caps Retry-After at one hour", async () => {
+    reject(503, "Service Unavailable", { "retry-after": "999999" });
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    await vi.advanceTimersByTimeAsync(3600_000 - 1000);
+    expect(registerer.registers).toBe(1);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(registerer.registers).toBe(2);
+  });
+});
+
+describe("one gate for every REGISTER", () => {
+  const reject = (status: number, reason: string, headers: Record<string, string> = {}) => {
+    rejectRegister = true;
+    registerResponse = response(headers, status, reason);
+  };
+
+  it("Retry now every few seconds cannot exceed 6 REGISTERs in ten minutes", async () => {
+    reject(403, "Forbidden");
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    const t0 = Date.now();
+    for (let i = 0; i < 120; i++) {
+      await vi.advanceTimersByTimeAsync(5000);
+      rt.retry();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(registerer.times.filter((t) => t - t0 <= 600_000).length).toBe(6);
+    // A request that arrives early is scheduled for the gate, and the panel counts down to it.
+    const next = last().reconnect!.nextAttemptAt;
+    expect(next - registerer.times[registerer.times.length - 1]).toBe(120_000);
+  });
+
+  it("a click before the first 30 s step has passed waits for it", async () => {
+    reject(403, "Forbidden");
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    const t0 = Date.now();
+    await vi.advanceTimersByTimeAsync(3000);
+    rt.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(registerer.registers).toBe(1);
+    expect(last().reconnect?.nextAttemptAt).toBe(t0 + 30_000);
+    await vi.advanceTimersByTimeAsync(27_100);
+    expect(registerer.registers).toBe(2);
+  });
+
+  it("pulls a long ladder step forward to two minutes after the rejection, never closer", async () => {
+    reject(403, "Forbidden");
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    await vi.advanceTimersByTimeAsync(30_000 + 120_000 + 300_000); // 4th REGISTER sent; next is 10 min out
+    expect(registerer.registers).toBe(4);
+    const rejectedAt = Date.now();
+    expect(last().reconnect?.nextAttemptAt).toBe(rejectedAt + 600_000);
+    await vi.advanceTimersByTimeAsync(10_000);
+    rt.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(registerer.registers).toBe(4);
+    expect(last().reconnect?.nextAttemptAt).toBe(rejectedAt + 120_000);
+    await vi.advanceTimersByTimeAsync(110_000);
+    expect(registerer.registers).toBe(5);
+  });
+
+  it("a manual retry that fires consumes the ladder step instead of adding an attempt", async () => {
+    reject(503, "Service Unavailable");
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    rt.retry(); // no Retry-After: immediate
+    await vi.advanceTimersByTimeAsync(0);
+    expect(registerer.registers).toBe(2);
+    // The scheduled 30 s attempt is gone; the next one follows the second step (60 s).
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(registerer.registers).toBe(2);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(registerer.registers).toBe(3);
+  });
+
+  it("sends nothing before Retry-After even across a UA rebuild, then registers once", async () => {
+    reject(503, "Service Unavailable", { "retry-after": "120" });
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    const all: number[] = [...registerer.times];
+    const t0 = Date.now();
+    await vi.advanceTimersByTimeAsync(10_000);
+    rt.resync();
+    await vi.advanceTimersByTimeAsync(20_000);
+    all.push(...registerer.times);
+    rt.retry();
+    await vi.advanceTimersByTimeAsync(20_000);
+    all.push(...registerer.times);
+    expect(all.filter((t) => t > t0)).toEqual([]);
+    expect(factoryCalls).toBe(2);
+    await vi.advanceTimersByTimeAsync(80_000);
+    expect(registerer.times).toEqual([t0 + 120_000]);
+  });
+
+  it("an explicit retry after a 503 with no Retry-After is immediate", async () => {
+    reject(503, "Service Unavailable");
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    rt.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(registerer.registers).toBe(2);
+  });
+
+  it("never holds more than one register timer, however often retry/resync/flaps come", async () => {
+    reject(403, "Forbidden");
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    const baseline = vi.getTimerCount(); // the one register timer (plus whatever else the suite leaves armed)
+    for (let i = 0; i < 5; i++) {
+      rt.retry();
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    expect(vi.getTimerCount()).toBe(baseline);
+    rt.resync();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(vi.getTimerCount()).toBe(baseline);
+    ua.delegate.onDisconnect(new Error("flap"));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(vi.getTimerCount()).toBe(baseline);
+  });
+
+  it("stays truthful while gated: registration down with the error up, websocket up", async () => {
+    reject(403, "Forbidden");
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    rt.retry();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(last().errors).toContain("REGISTRATION_FAILED");
+    expect(last().link.registration).toBe("down");
+    expect(last().link.websocket).toBe("up");
+    expect(last().reconnecting).toBe(false);
+    expect(last().lastError).toMatchObject({ failure: "CREDENTIAL_REJECTED", sipStatus: 403 });
+  });
+
+  it("an identical config restarting (a page reload) keeps the gate and the failure on show", async () => {
+    reject(403, "Forbidden");
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    await vi.advanceTimersByTimeAsync(5000);
+    await rt.stop();
+    await rt.start({ ...CONFIG });
+    expect(registerer.registers).toBe(0); // the new registerer has sent nothing yet
+    expect(last().errors).toContain("REGISTRATION_FAILED");
+    expect(last().link.registration).toBe("down");
+    expect(last().reconnect?.nextAttemptAt).toBe(Date.now() + 25_000);
+    await vi.advanceTimersByTimeAsync(24_000);
+    expect(registerer.registers).toBe(0);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(registerer.registers).toBe(1);
+    // And the ladder carried on from step 2 rather than starting over.
+    expect(last().reconnect?.nextAttemptAt).toBe(registerer.times[0] + 120_000);
+  });
+
+  it("a different config clears gate and ladder: its first REGISTER goes out at once", async () => {
+    reject(403, "Forbidden");
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    await vi.advanceTimersByTimeAsync(5000);
+    rejectRegister = false; // the registrar accepts the new credential
+    await rt.start({ ...CONFIG, password: "fresh" });
+    expect(registerer.registers).toBe(1);
+    expect(last().phase).toBe("ready");
+    expect(last().errors).not.toContain("REGISTRATION_FAILED");
+    // The ladder is back at its first step.
+    reject(403, "Forbidden");
+    registerer.refresh("reject", registerResponse);
+    expect(last().reconnect).toEqual({ attempt: 1, nextAttemptAt: Date.now() + 30_000 });
+  });
+
+  it("a different config that is rejected again starts at the first step, not the tenth minute", async () => {
+    reject(403, "Forbidden");
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    await vi.advanceTimersByTimeAsync(30_000 + 120_000 + 300_000);
+    await rt.start({ ...CONFIG, password: "fresh" });
+    expect(registerer.registers).toBe(1);
+    expect(last().reconnect).toEqual({ attempt: 1, nextAttemptAt: Date.now() + 30_000 });
+  });
+});
+
+describe("a rejected refresh is not lost", () => {
+  it("a refresh answered 403 leaves READY at once and joins the ladder", async () => {
+    registerResponse = response({ expires: "100" });
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    expect(last().phase).toBe("ready");
+    registerer.refresh("reject", response({}, 403, "Forbidden"));
+    expect(last().phase).toBe("registering");
+    expect(last().link.registration).toBe("down");
+    expect(last().errors).toContain("REGISTRATION_FAILED");
+    expect(last().registrationExpiresAt).toBeNull();
+    expect(last().lastError).toMatchObject({ failure: "CREDENTIAL_REJECTED", sipStatus: 403 });
+    expect(last().reconnect).toEqual({ attempt: 1, nextAttemptAt: Date.now() + 30_000 });
+    // The retry goes out on schedule and recovers.
+    await vi.advanceTimersByTimeAsync(30_100);
+    expect(registerer.registers).toBe(3);
+    expect(last().phase).toBe("ready");
+  });
+
+  it("an accepted refresh moves the expiry", async () => {
+    registerResponse = response({ expires: "100" });
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    await vi.advanceTimersByTimeAsync(99_000);
+    registerer.refresh("accept", response({ expires: "300" }));
+    expect(last().registrationExpiresAt).toBe(Date.now() + 300_000);
+    expect(last().phase).toBe("ready");
+  });
+
+  it("a registration that lapses without any answer is caught by the state backstop", async () => {
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    registerer.stateListeners.forEach((l) => l("Unregistered"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(last().phase).toBe("registering");
+    expect(last().lastError).toMatchObject({ failure: "NOT_SENT", sipStatus: null });
+  });
+
+  it("the backstop does not double-count a rejection that also changed the state", async () => {
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    // SIP.js moves to Unregistered, then calls onReject, in one synchronous run.
+    registerer.stateListeners.forEach((l) => l("Unregistered"));
+    registerer.refresh("reject", response({}, 403, "Forbidden"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(last().lastError).toMatchObject({ failure: "CREDENTIAL_REJECTED", sipStatus: 403 });
+    expect(last().reconnect?.attempt).toBe(1);
   });
 });

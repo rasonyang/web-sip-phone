@@ -172,13 +172,70 @@ describe("raw-signal disclosure", () => {
 describe("fault state", () => {
   it("auto-expands and replaces the Signaling row with imperative, reasoned copy", () => {
     fault("REGISTRATION_FAILED", RuntimeState.RegistrationFailed, {
-      details: { ...READY.details, lastError: { code: "REGISTRATION_FAILED", reasonPhrase: "403 Forbidden" } }
+      details: { ...READY.details, lastError: { code: "REGISTRATION_FAILED", reasonPhrase: "403 Forbidden", failure: "CREDENTIAL_REJECTED", sipStatus: 403 } }
     });
     const row = identity()!.querySelector("[data-role=row-signaling]")!;
     expect(row.className).toContain("fault");
     expect(row.textContent).toContain("Registration failed (403 Forbidden)");
-    expect(row.textContent).toContain("check password in Settings");
+    expect(row.textContent).toContain("check account and password in Settings");
     expect(row.querySelector(".ind")!.className).toContain("ind-err");
+  });
+
+  describe("registration copy per cause and credential source", () => {
+    const registrationFault = (
+      failure: "CREDENTIAL_REJECTED" | "SERVER_REFUSED" | "NOT_SENT" | null,
+      source: "MANUAL" | "PROVISIONED",
+      reasonPhrase: string,
+      sipStatus: number | null,
+      reconnect: { attempt: number; nextAttemptAt: number } | null = null
+    ) => {
+      fault("REGISTRATION_FAILED", RuntimeState.RegistrationFailed, {
+        details: {
+          ...READY.details,
+          credentialSource: source,
+          reconnect,
+          lastError: { code: "REGISTRATION_FAILED", reasonPhrase, failure, sipStatus }
+        }
+      });
+      return identity()!.querySelector("[data-role=row-signaling]")!.textContent ?? "";
+    };
+
+    it("a rejected provisioned credential waits for the page and never sends the user to Settings", () => {
+      const text = registrationFault("CREDENTIAL_REJECTED", "PROVISIONED", "403 Forbidden", 403);
+      expect(text).toContain("The server rejected the sign-in (403 Forbidden)");
+      expect(text).toContain("new credential from the page");
+      expect(text).not.toContain("Settings");
+      expect(text).not.toContain("password");
+    });
+
+    it("a rejected manual credential still points at the account and password", () => {
+      const text = registrationFault("CREDENTIAL_REJECTED", "MANUAL", "403 Forbidden", 403);
+      expect(text).toContain("Registration failed (403 Forbidden)");
+      expect(text).toContain("check account and password in Settings");
+    });
+
+    it.each(["MANUAL", "PROVISIONED"] as const)("a refusing server is not a Settings problem (%s)", (source) => {
+      const text = registrationFault("SERVER_REFUSED", source, "503 Service Unavailable", 503);
+      expect(text).toContain("The server is refusing registrations (503 Service Unavailable)");
+      expect(text).not.toContain("Settings");
+      expect(text).not.toContain("password");
+    });
+
+    it.each(["MANUAL", "PROVISIONED"] as const)("an unreachable server is not a Settings problem (%s)", (source) => {
+      const text = registrationFault("NOT_SENT", source, "the REGISTER request could not be sent", null);
+      expect(text).toContain("Could not reach the server");
+      expect(text).not.toContain("Settings");
+      expect(text).not.toContain("password");
+    });
+
+    it("keeps the countdown readable at the ladder's longest delays", () => {
+      expect(registrationFault("CREDENTIAL_REJECTED", "MANUAL", "403 Forbidden", 403, { attempt: 5, nextAttemptAt: NOW + 600_000 })).toContain(
+        "Retrying in 10:00 · attempt 5"
+      );
+      expect(registrationFault("SERVER_REFUSED", "MANUAL", "503 Service Unavailable", 503, { attempt: 2, nextAttemptAt: NOW + 3_600_000 })).toContain(
+        "Retrying in 60:00 · attempt 2"
+      );
+    });
   });
 
   it("keeps exactly one emphasised action, in the footer, and routes its intent", () => {
@@ -214,7 +271,7 @@ describe("fault state", () => {
 
   it("adds a Call audio row for a media fault and points at TURN", () => {
     fault("MEDIA_FAILED", RuntimeState.MediaFailed, {
-      details: { ...READY.details, lastError: { code: "MEDIA_FAILED", reasonPhrase: "ICE connection failed" } }
+      details: { ...READY.details, lastError: { code: "MEDIA_FAILED", reasonPhrase: "ICE connection failed", failure: null, sipStatus: null } }
     });
     expect(rowText("media")).toContain("Call audio failed (ICE connection failed)");
     expect(root().querySelector("[data-role=act-primary]")!.textContent).toBe("Configure TURN");
@@ -244,7 +301,7 @@ describe("fault panel dismissal", () => {
   });
   const withReason = (reasonPhrase: string) =>
     fault("REGISTRATION_FAILED", RuntimeState.RegistrationFailed, {
-      details: { ...READY.details, lastError: { code: "REGISTRATION_FAILED", reasonPhrase } }
+      details: { ...READY.details, lastError: { code: "REGISTRATION_FAILED", reasonPhrase, failure: "CREDENTIAL_REJECTED", sipStatus: 403 } }
     });
 
   it("leaves the fault on the status dot after a dot click collapses the panel", () => {

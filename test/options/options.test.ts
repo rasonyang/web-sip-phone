@@ -525,6 +525,24 @@ describe("account section — status line is never hidden", () => {
     expect($("acc-status").hidden).toBe(false);
   });
 
+  it("says why registration failed, and only sends a manual account to its values", async () => {
+    await load("/options.html");
+    const failed = (details: Partial<StatusDetails>, failure: "CREDENTIAL_REJECTED" | "SERVER_REFUSED" | "NOT_SENT", sipStatus: number | null, reasonPhrase: string) =>
+      broadcast(
+        { ...details, lastError: { code: "REGISTRATION_FAILED", reasonPhrase, failure, sipStatus } },
+        { runtime: RuntimeState.RegistrationFailed, error: "REGISTRATION_FAILED" }
+      );
+
+    failed(ACTIVE, "CREDENTIAL_REJECTED", 403, "403 Forbidden");
+    expect($("acc-status").textContent).toBe("The server rejected the provisioned credential (403 Forbidden)");
+    failed({ ...ACTIVE, credentialSource: "MANUAL", provisionStatus: "NONE" }, "CREDENTIAL_REJECTED", 403, "403 Forbidden");
+    expect($("acc-status").textContent).toBe("Registration failed — check the values above");
+    failed(ACTIVE, "SERVER_REFUSED", 503, "503 Service Unavailable");
+    expect($("acc-status").textContent).toBe("The server is refusing registrations (503 Service Unavailable)");
+    failed(ACTIVE, "NOT_SENT", null, "the REGISTER request could not be sent");
+    expect($("acc-status").textContent).toBe("Could not reach the server to register");
+  });
+
   it("clears the stored account and the override on Sign Out", async () => {
     fake._localData[ACCOUNT_KEY] = { domain: "pbx.internal", username: "1001", password: "s3cret" };
     fake._localData[OVERRIDE_KEY] = true;
@@ -587,6 +605,20 @@ describe("accountSectionView", () => {
       warning: "Registration with the provisioned credential failed.",
       expanded: true
     });
+    const rejected = (failure: "CREDENTIAL_REJECTED" | "SERVER_REFUSED" | "NOT_SENT", sipStatus: number | null) =>
+      accountSectionView(
+        displayState(
+          {
+            ...ACTIVE,
+            lastError: { code: "REGISTRATION_FAILED", reasonPhrase: "x", failure, sipStatus }
+          },
+          { runtime: RuntimeState.RegistrationFailed, error: "REGISTRATION_FAILED" }
+        )
+      ).warning;
+    expect(rejected("CREDENTIAL_REJECTED", 403)).toContain("rejected the provisioned credential");
+    expect(rejected("CREDENTIAL_REJECTED", 403)).not.toContain("Settings");
+    expect(rejected("SERVER_REFUSED", 503)).toContain("refusing registrations");
+    expect(rejected("NOT_SENT", null)).toContain("Could not reach the server");
     // A manual registration failure is not the provisioned credential's fault.
     expect(
       accountSectionView(

@@ -1,4 +1,4 @@
-import type { CredentialSource, DisplayState, ProvisionStatus } from "./state.js";
+import type { CredentialSource, DisplayState, ProvisionStatus, RegistrationFailure } from "./state.js";
 
 /**
  * The page ↔ extension provisioning protocol, version 1.
@@ -69,6 +69,16 @@ export interface PageState {
   provisionStatus: ProvisionStatus;
   microphone: PageMicrophone;
   error: PageError;
+  /**
+   * Added after v1 shipped (additive, still protocolVersion 1). Non-null only while `error` is
+   * "REGISTRATION_FAILED". CREDENTIAL_REJECTED: the server refused the credential (401/403/407
+   * to a REGISTER that carried it); a page that provisioned it (`credentialSource` is
+   * "PROVISIONED") should mint and `provision` a new one. SERVER_REFUSED (a 503, a 5xx, …) and
+   * NOT_SENT (server unreachable) are not the credential's fault: leave them alone.
+   */
+  registrationFailure: RegistrationFailure | null;
+  /** Added after v1 shipped. SIP status of the rejected REGISTER; null when none arrived. */
+  sipStatus: number | null;
 }
 
 export interface PageHelloReply {
@@ -208,6 +218,10 @@ function pageRegistration(state: DisplayState): PageRegistration {
  * a credential that leaks into `details` can never ride out to the page.
  */
 export function toPageState(state: DisplayState): PageState {
+  // The cause and the status ride only with REGISTRATION_FAILED, and only as the fixed enum and
+  // the number: never the reason phrase, which is the server's free text.
+  const fault = state.error === "REGISTRATION_FAILED" ? state.details.lastError : null;
+  const failure = fault?.code === "REGISTRATION_FAILED" ? fault : null;
   return {
     source: EXTENSION_SOURCE,
     protocolVersion: PROTOCOL_VERSION,
@@ -218,6 +232,8 @@ export function toPageState(state: DisplayState): PageState {
     credentialSource: state.details.credentialSource,
     provisionStatus: state.details.provisionStatus,
     microphone: MIC_TO_PAGE[state.link.microphone],
-    error: state.error === null ? null : ERROR_TO_PAGE[state.error]
+    error: state.error === null ? null : ERROR_TO_PAGE[state.error],
+    registrationFailure: failure?.failure ?? null,
+    sipStatus: failure?.sipStatus ?? null
   };
 }

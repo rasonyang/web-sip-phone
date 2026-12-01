@@ -105,7 +105,7 @@ describe("computeDisplayState", () => {
         reconnect: { attempt: 2, nextAttemptAt: 1_770_000_010_000 },
         micDeviceLabel: "Studio Mic",
         micLevel: 0.4,
-        lastError: { code: "REGISTRATION_FAILED", reasonPhrase: "403 Forbidden" }
+        lastError: { code: "REGISTRATION_FAILED", reasonPhrase: "403 Forbidden", failure: "CREDENTIAL_REJECTED", sipStatus: 403 }
       }
     });
     expect(s.details).toEqual({
@@ -117,7 +117,7 @@ describe("computeDisplayState", () => {
       reconnect: { attempt: 2, nextAttemptAt: 1_770_000_010_000 },
       micDeviceLabel: "Studio Mic",
       micLevel: 0.4,
-      lastError: { code: "REGISTRATION_FAILED", reasonPhrase: "403 Forbidden" },
+      lastError: { code: "REGISTRATION_FAILED", reasonPhrase: "403 Forbidden", failure: "CREDENTIAL_REJECTED", sipStatus: 403 },
       credentialSource: "NONE",
       provisionedBy: null,
       provisionStatus: "NONE",

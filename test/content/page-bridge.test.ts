@@ -432,6 +432,30 @@ describe("PageBridge provisioning", () => {
 });
 
 describe("PageBridge publish", () => {
+  it("hears a failure that follows a new credential, though it looks like the one before", async () => {
+    const rejected = (sipStatus: number | null): DisplayState => ({
+      ...displayState("down"),
+      runtime: RuntimeState.RegistrationFailed,
+      error: "REGISTRATION_FAILED",
+      details: {
+        ...displayState("down").details,
+        lastError: { code: "REGISTRATION_FAILED", reasonPhrase: "403 Forbidden", failure: "CREDENTIAL_REJECTED", sipStatus }
+      }
+    });
+    bridge.attach();
+    bridge.publish(rejected(403));
+    bridge.publish(rejected(403)); // the retry counter ticking is not news
+    await flush();
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatchObject({ registration: "FAILED", registrationFailure: "CREDENTIAL_REJECTED", sipStatus: 403 });
+    // The page provisions a new credential: the phone restarts and passes through REGISTERING,
+    // so the second rejection is a change from what the page last heard, and is posted.
+    bridge.publish(displayState("connecting"));
+    bridge.publish(rejected(403));
+    await flush();
+    expect(posts.map((p) => (p as { registration: string }).registration)).toEqual(["FAILED", "REGISTERING", "FAILED"]);
+  });
+
   it("posts the mapped state and suppresses unchanged republishes", async () => {
     bridge.attach();
     bridge.publish(displayState("down"));
@@ -449,7 +473,9 @@ describe("PageBridge publish", () => {
       credentialSource: "PROVISIONED",
       provisionStatus: "NONE",
       microphone: "UNKNOWN",
-      error: null
+      error: null,
+      registrationFailure: null,
+      sipStatus: null
     });
 
     bridge.publish(displayState("up"));

@@ -57,7 +57,7 @@ describe("buildDiagnostics", () => {
           ...HEALTHY.details,
           registrationExpiresAt: null,
           reconnect: { attempt: 3, nextAttemptAt: NOW + 12_000 },
-          lastError: { code: "REGISTRATION_FAILED", reasonPhrase: "403 Forbidden" }
+          lastError: { code: "REGISTRATION_FAILED", reasonPhrase: "403 Forbidden", failure: "CREDENTIAL_REJECTED", sipStatus: 403 }
         }
       },
       "1.0.2",

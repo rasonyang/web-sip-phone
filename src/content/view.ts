@@ -1,4 +1,4 @@
-import { RuntimeState, type DisplayState, type ErrorCode, type LinkStatus } from "../shared/state.js";
+import { RuntimeState, type DisplayState, type ErrorCode, type LinkStatus, type RegistrationFailure } from "../shared/state.js";
 import { buildDiagnostics, formatDuration } from "./diagnostics.js";
 
 export type UiIntent =
@@ -25,9 +25,46 @@ export interface ViewEnv {
  * server's own reason — a bare "Registration failed" leaves the user guessing between a typo'd
  * password and an unreachable server.
  */
+/** What the registration copy needs beyond the server's reason: why it failed, and whose credential it is. */
+export interface FaultContext {
+  failure: RegistrationFailure | null;
+  provisioned: boolean;
+}
+
+function faultContext(state: DisplayState): FaultContext {
+  const fault = state.details.lastError;
+  return {
+    failure: fault?.code === "REGISTRATION_FAILED" ? fault.failure : null,
+    provisioned: state.details.credentialSource === "PROVISIONED"
+  };
+}
+
+/**
+ * Per cause and per credential source. A provisioned credential is one the user never typed
+ * and cannot see in Settings, so a rejected one must not send them there for a password: only
+ * the host page can mint a new one. Neither a server that refuses registrations nor one that
+ * cannot be reached is a Settings problem.
+ */
+function registrationFailedMessage(reason: string, { failure, provisioned }: FaultContext): string {
+  const detail = reason ? ` (${reason})` : "";
+  switch (failure) {
+    case "CREDENTIAL_REJECTED":
+      return provisioned
+        ? `The server rejected the sign-in${detail} — waiting for a new credential from the page; reload the page if it does not arrive`
+        : `Registration failed${detail} — check account and password in Settings`;
+    case "SERVER_REFUSED":
+      return `The server is refusing registrations${detail} — retrying automatically`;
+    case "NOT_SENT":
+      return "Could not reach the server to register — check the network connection";
+    default:
+      // A fault from before the cause was known (a worker that outlived an update).
+      return `Registration failed${detail}`;
+  }
+}
+
 export const FAULT_COPY: Record<
   ErrorCode,
-  { message: (reason: string) => string; action: string; intent: UiIntent }
+  { message: (reason: string, ctx: FaultContext) => string; action: string; intent: UiIntent }
 > = {
   MICROPHONE_BLOCKED: {
     message: () => "Microphone blocked — allow access in Settings",
@@ -43,7 +80,7 @@ export const FAULT_COPY: Record<
     // The status code earns its place: it is the difference between "you typed the password
     // wrong" (403) and "the server has no idea who you are" (404), and the user cannot act
     // without it. The Settings entry point is one tap away in the footer.
-    message: (reason) => `Registration failed${reason ? ` (${reason})` : ""} — check password in Settings`,
+    message: registrationFailedMessage,
     action: "Retry now",
     intent: { kind: "retry" }
   },
@@ -437,7 +474,8 @@ export class WebSipPhoneView {
     if (state.error === null) {
       return null;
     }
-    return `${state.error}:${state.details.lastError?.reasonPhrase ?? ""}`;
+    const fault = state.details.lastError;
+    return `${state.error}:${fault?.failure ?? ""}:${fault?.reasonPhrase ?? ""}`;
   }
 
   /**
@@ -714,7 +752,7 @@ export class WebSipPhoneView {
     const message = document.createElement("div");
     message.className = "headline";
     message.setAttribute("data-role", "fault-message");
-    message.textContent = copy.message(state.details.lastError?.reasonPhrase ?? "");
+    message.textContent = copy.message(state.details.lastError?.reasonPhrase ?? "", faultContext(state));
     value.appendChild(message);
 
     const retry = state.details.reconnect;

@@ -92,6 +92,12 @@ local answer/hold/hangup, DTMF, transfer, multiple accounts, concurrent calls, v
   original field set cannot see the override and, if it re-provisions on `MANUAL`, changes nothing
   (the credential is validated, accepted and held; Options can hand the registration back with
   *Clear override*) but does re-mint a server-side session each time.
+- **The REGISTER backoff is not persisted.** The ladder and "not before" gate that stop a rejected
+  credential being retried into a lockout (design.md §6.6) live in the offscreen document. Closing
+  the last Allow Site tab with no call in progress destroys that document, so a manual credential the
+  server keeps rejecting is retried from the first step each time an Allow Site page is closed and
+  reopened. (A provisioned credential is dropped at the same moment and must be provisioned again
+  anyway; a reload of a tab that stays open resets nothing.)
 - **`state.registration` cannot distinguish a WSS drop from being unregistered.** The page-facing
   registration value is derived from the extension's own link status, which merges SIP registration
   and WebSocket (they cannot disagree in SIP over WebSocket). A transport reconnect therefore shows

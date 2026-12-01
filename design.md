@@ -267,8 +267,8 @@ The disclosure opens by default and is styled as a warning when:
   and no valid provision arrived within the grace window (10 s).
 * Provisioning fault `INVALID`: a provision arrived without a usable account/realm, or otherwise
   failed validation.
-* Registration with the provisioned credential failed (`REGISTRATION_FAILED`: 401/403, or no
-  response).
+* Registration with the provisioned credential failed (`REGISTRATION_FAILED`, any cause; the
+  warning names the cause, see §6.6 and §14.4).
 * `manualOverride` is set.
 
 The disclosure collapses only credential *inputs*. The registration status line and the four
@@ -536,6 +536,83 @@ Consequences that are deliberate:
 * A new Content Script does not restore or resume anything. It asks the Service Worker for the
   current state (`ui/getState`) and renders it, including `busy` for a call it never saw start.
   There is no session serialization, no `RTCPeerConnection` restore, and no Verto-style resume.
+
+## 6.6 REGISTER Failure, Backoff and the Retry Gate
+
+A failed REGISTER is never terminal (the cause is often transient), but it is also never retried at
+a fixed pace: servers and SBCs in front of them count failed credentials and ban the source
+address, and a phone holding a credential the server no longer accepts would otherwise walk
+straight into that ban. (The incident that shaped this section: a provisioned credential rejected
+with 403 was retried every 30 s, "Retry now" and tab focus added more, and an SBC banned the
+browser's address for an hour after about eleven attempts in three minutes.)
+
+**Classification.** Every failed REGISTER carries a cause, the numeric SIP status (or none) and the
+server's reason phrase, from the runtime to the panel (`FaultDetail.failure` / `sipStatus`):
+
+| Cause | When | Credential at fault? |
+| ----- | ---- | -------------------- |
+| `CREDENTIAL_REJECTED` | final response 401, 403 or 407 | yes |
+| `SERVER_REFUSED` | any other final response: other 4xx, 5xx, 6xx, including SIP.js's own 408 and 503 | no |
+| `NOT_SENT` | no response at all: the request could not be sent, or the UA could not be built | no |
+
+SIP.js answers the first 401/407 challenge itself and resends with credentials, so a 401/407 that
+reaches the runtime already followed a credential. The runtime never sees the challenge.
+
+**Schedule.** Delays are measured from the rejection, with upward-only 0 to 30 % jitter on top. One
+counter of consecutive failures indexes a per-cause table (the last entry repeats), so a change of
+cause can never speed attempts up. The counter resets only on an accepted REGISTER or on a start with
+a different config.
+
+| Cause | 1st retry | 2nd | 3rd | every later one |
+| ----- | --------- | --- | --- | --------------- |
+| `CREDENTIAL_REJECTED` | 30 s | 2 min | 5 min | 10 min |
+| `SERVER_REFUSED`, `NOT_SENT` | 30 s | 60 s | 2 min | 5 min |
+
+For a rejected credential that is at most **4 REGISTER attempts in the first ten minutes** (at 0,
+30 s, 2 min 30 s, 7 min 30 s) and at most **one per ten minutes after that** (the 5th is at about
+17 min 30 s). It never stops completely, so a transient 403 still heals; manual and provisioned
+credentials follow the same ladder. `Retry-After` (integer seconds, read from the rejected
+response, capped at 1 hour) is a floor on any rejection: the delay is `max(ladder step,
+Retry-After)`.
+
+**One gate for every path.** The retry timer, the panel's "Retry now", the tab-focus nudge, Options
+Re-sync, a WSS flap or a UA rebuild all end in the same `register()`, and that function holds a
+"not before" time, so no caller can bypass it:
+
+* After `CREDENTIAL_REJECTED` nothing is sent sooner than `min(ladder step, 2 min)` after the
+  rejection: an explicit request can pull the next attempt forward to two minutes after the last
+  rejection, never closer, and never before the first 30 s. Worst case under continuous clicking:
+  **6 attempts in ten minutes** (at 0, 30 s, 2 min 30 s, 4 min 30 s, 6 min 30 s, 8 min 30 s).
+* After any rejection carrying `Retry-After`, nothing is sent sooner than that time, whoever asks.
+* After `SERVER_REFUSED` / `NOT_SENT` without `Retry-After` an explicit retry is immediate.
+* A request that arrives early is not dropped: it re-arms the single register timer for the gate
+  time, and the panel's countdown shows that time. There is never more than one pending register
+  timer; a REGISTER that goes out cancels it, so a manual retry consumes the ladder step instead of
+  adding an attempt next to the scheduled one.
+* The gate belongs to the credential. A stop/start with an identical config (the worker restarting
+  the runtime after a reload) keeps ladder and gate, and the failure stays on show with the
+  registration reported down and the WebSocket up. A start with a different config clears both, so a
+  fresh `provision` registers on its first attempt immediately.
+* The WSS reconnect ladder (§16.2) is unchanged; only the REGISTER after it is gated. The gate only
+  exists while registration is already failed and delays nothing on a registered phone; no timer
+  here decides whether an INVITE is answerable.
+
+**Refreshes.** SIP.js re-registers by itself at 99 % of the granted expiry, calling `register()`
+with no options. The adapter's `Registerer` subclass re-applies the last request delegate to such
+calls, so the outcome of every REGISTER, refreshes included, reaches the same accept/reject
+handling: a refresh answered 403 takes the phone out of READY at once (registration down, error
+raised, `registrationExpiresAt` cleared) and into the ladder above, and an accepted one moves
+`registrationExpiresAt`. As a backstop the runtime also listens to the Registerer's state: a
+registration that lapses to `Unregistered` without a delegate callback while the phone believes
+it is READY is treated as a `NOT_SENT` failure.
+
+**Known limitation.** The ladder and gate live in the offscreen document's memory. When the last
+Allow Site tab closes with no call in progress, the worker destroys the runtime and closes the
+offscreen document (§6.5), so a later start begins at step 0 with the gate open. A provisioned
+credential is dropped at that same moment, so the page must provision again anyway; a manual
+credential that the server keeps rejecting is, however, retried from the start each time the user
+closes and reopens an Allow Site page. This is not persisted. A reload of a tab that stays open does
+not destroy the runtime and does not reset anything.
 
 ---
 
@@ -1030,20 +1107,28 @@ A fault expands the panel once. The user can collapse it again from the button, 
 elsewhere on the page, or with Escape; the fault then goes on being reported by the red dot on the
 button. The panel also closes by itself once the fault clears. The same fault never forces itself
 back on screen — its later retry attempts are the same news, not new news. Only a change of fault
-identity (a different error, or a different reason phrase from the server) or the same fault
+identity (a different error, a different cause, or a different reason phrase from the server) or the same fault
 recurring after it cleared earns another auto-expand.
 
 Fault copy is one line, in the form *what failed (why) — what to do*:
 
 | Error | Row | Copy | Emphasised action |
 | ----- | --- | ---- | ----------------- |
-| Registration failure | `Signaling` | `Registration failed (403 Forbidden) — check password in Settings` | `Retry now` |
+| Registration failure, manual credential rejected | `Signaling` | `Registration failed (403 Forbidden) — check account and password in Settings` | `Retry now` |
+| Registration failure, provisioned credential rejected | `Signaling` | `The server rejected the sign-in (403 Forbidden) — waiting for a new credential from the page; reload the page if it does not arrive` | `Retry now` |
+| Registration failure, server refusing | `Signaling` | `The server is refusing registrations (503 Service Unavailable) — retrying automatically` | `Retry now` |
+| Registration failure, server unreachable | `Signaling` | `Could not reach the server to register — check the network connection` | `Retry now` |
 | WSS connection lost | `Signaling` | `Voice server unreachable — check the network connection` | `Retry now` |
 | Microphone denied | `Microphone` | `Microphone blocked — allow access in Settings` | `Enable microphone` |
 | Media failure | `Call audio` | `Call audio failed (ICE connection failed) — configure a TURN server` | `Configure TURN` |
 
 While the runtime is backing off, the faulted row also counts down to the next attempt
-(`Retrying in 0:08 · attempt 3`).
+(`Retrying in 0:08 · attempt 3`; the longer delays of §6.6 read `Retrying in 10:00`, and a
+`Retry-After` of an hour reads `60:00`). A provisioned credential is one the user never typed and
+cannot see in Settings, so a rejected one never sends them there for a password; only the host page
+can mint a new one. Neither a refusing nor an unreachable server is a Settings problem, so those
+carry no Settings hint either (the footer's `Settings` link stays). Options words the same causes in
+its status line and its provisioned-credential warning.
 
 Exactly one action is emphasised at a time: the recovery step for the current fault, rendered as
 the first, bold entry in the panel footer. The faulted row itself carries no button.
@@ -1140,9 +1225,12 @@ Error display principles:
 Display, in the `Signaling` row:
 
 ```text
-Registration failed (403 Forbidden) — check password in Settings
+Registration failed (403 Forbidden) — check account and password in Settings
 Retrying in 0:08 · attempt 3
 ```
+
+This is the copy for a rejected *manual* credential. The copy depends on the cause (§6.6) and, for a
+rejected credential, on whose it is; the full table is in 14.4.
 
 Emphasised action:
 
@@ -1151,7 +1239,9 @@ Retry now
 ```
 
 `Settings` sits next to it in the footer and opens the Account page. A failed REGISTER is never
-terminal: the runtime keeps retrying on its own (see 16.2), and the countdown says when.
+terminal: the runtime keeps retrying on its own, on the schedule and behind the gate of §6.6, and
+the countdown says when. "Retry now" and the focus nudge can pull the next attempt forward, but
+never inside that gate.
 
 ## 16.2 WSS Disconnection
 
@@ -1339,6 +1429,19 @@ never credentials, and no call control in either direction. "Dialing via `window
 "Web pages reading the account configuration" remain prohibited: the page learns only the
 registered account and realm and the status enums.
 
+**Why a registration failed (additive, still `protocolVersion` 1).** The `state` message carries
+`registrationFailure: null | "CREDENTIAL_REJECTED" | "SERVER_REFUSED" | "NOT_SENT"` (non-null only
+while `error` is `"REGISTRATION_FAILED"`) and `sipStatus: number | null` (the status of the rejected
+REGISTER), with the causes defined in §6.6. `error` itself is unchanged, and `credentialSource`
+already says whose credential it is. A hosting page should **re-provision** on
+`registrationFailure: "CREDENTIAL_REJECTED"` with `credentialSource: "PROVISIONED"` (the server
+refused what it minted, so only a new one helps) and **leave `SERVER_REFUSED` and `NOT_SENT`
+alone**: a new credential would fail the same way, and each attempt counts toward a lockout. The
+reason phrase never leaves the extension. The page-facing state is de-duplicated on its serialised
+form, which now includes both fields; a failure that follows a new credential is still heard
+because the restart passes through `registration: "REGISTERING"` first. The same state is the
+phone's only way to ask for a new credential: the protocol has no phone-to-page request message.
+
 ---
 
 # 21. Out of Scope for Version 1
@@ -1436,6 +1539,29 @@ Cover at least:
 * Registration error overrides connection error
 * The reported fault reason belongs to the error that wins the priority, not the most recent one
 
+### REGISTER failure handling (§6.6)
+
+* Classification of 401/403/407, other 4xx/5xx/6xx, a synthesised 408, and no response; Retry-After
+  parsing (integer, ignored when malformed or negative)
+* Ladders with fake timers: 30 s, 2 min, 5 min, 10 min, 10 min for a rejected credential; 30 s, 60 s,
+  2 min, 5 min, 5 min otherwise; jitter only adds; a change of cause never speeds it up; an
+  accepted REGISTER resets it
+* At most 4 attempts in the first ten minutes and 1 per ten minutes after, for a registrar that
+  answers every credentialed REGISTER with 403
+* Retry now / focus / resync / WSS flap in a loop: at most 6 attempts in ten minutes; an early
+  request is scheduled for the gate time and shown in the countdown; one register timer only; a
+  manual retry that fires consumes the ladder step
+* Retry-After is a floor (and capped at one hour) whoever asks; an explicit retry after a refusal
+  without Retry-After is immediate
+* An identical config restarting keeps ladder and gate; a different one clears them and registers at
+  once; link reporting stays truthful while gated
+* A rejected refresh leaves READY at once and joins the ladder; an accepted one moves the expiry;
+  the state-change backstop does not double-count a rejection
+* Page state: `registrationFailure` and `sipStatus` mapped for each cause, null otherwise, no reason
+  phrase; a failure after a new credential is posted again
+* Panel and Options copy per cause and per credential source (no Settings hint for a provisioned
+  rejection, a refusing server or an unreachable one); the countdown at 10:00 and 60:00
+
 ### Status panel
 
 * Identity, registration expiry, backoff progress, microphone device/level and fault reason
@@ -1450,7 +1576,11 @@ Cover at least:
 Using a mock SIP transport or a controllable SIP test environment, cover:
 
 1. REGISTER success.
-2. REGISTER failure.
+2. REGISTER failure (against a registrar that answers every credentialed REGISTER with 403: count
+   REGISTERs over ten minutes and over the following twenty; then a new credential the registrar
+   accepts registers on its first attempt; a 503 with `Retry-After: 120` gets nothing for 120 s even
+   with `retry()` and `resync()` in between; a registration accepted once whose refresh is answered
+   403 leaves READY at once).
 3. WSS disconnect and reconnect.
 4. INVITE + Answer-After auto-answer.
 5. A normal INVITE showing RINGING and starting the ringtone.

@@ -85,7 +85,18 @@ export interface ReconnectProgress {
 export interface FaultDetail {
   code: ErrorCode;
   reasonPhrase: string;
+  /** Why a REGISTER failed; null for every other code. */
+  failure: RegistrationFailure | null;
+  /** SIP status of the final response to the failed REGISTER; null when none arrived. */
+  sipStatus: number | null;
 }
+
+/**
+ * How a REGISTER failed. CREDENTIAL_REJECTED: a final 401, 403 or 407 (the server saw the
+ * credential and refused it). SERVER_REFUSED: any other final response. NOT_SENT: no response
+ * at all (the request could not be sent, or the runtime could not even be built).
+ */
+export type RegistrationFailure = "CREDENTIAL_REJECTED" | "SERVER_REFUSED" | "NOT_SENT";
 
 /**
  * Identity and risk context for the status panel. The panel answers "which extension am I,

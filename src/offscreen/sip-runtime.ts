@@ -1,5 +1,5 @@
 import type { MicTestResult, OffscreenStatus, Phase, RuntimeConfig } from "../shared/messages.js";
-import type { ErrorCode, FaultDetail, LinkStatus, ReconnectProgress } from "../shared/state.js";
+import type { ErrorCode, FaultDetail, LinkStatus, ReconnectProgress, RegistrationFailure } from "../shared/state.js";
 import { CallState, selectDisplayError } from "../shared/state.js";
 import { CallSessionManager, type InvitationLike } from "./call-session.js";
 import { diag } from "./diag-log.js";
@@ -28,11 +28,22 @@ export interface ResponseLike {
   };
 }
 
+/**
+ * `onAccept`/`onReject` fire for EVERY REGISTER the registerer sends, including the refresh
+ * SIP.js sends by itself near expiry (which calls `register()` with no options at all). The
+ * real adapter guarantees that by re-applying the last request delegate; a fake must do the
+ * same, or a rejected refresh would go unseen.
+ */
 export interface RegistererLike {
   register(opts?: {
     requestDelegate?: { onAccept?: (response?: ResponseLike) => void; onReject?: (response?: ResponseLike) => void };
   }): Promise<unknown>;
   unregister(): Promise<unknown>;
+  /**
+   * Backstop for registration state the request delegate cannot see (a registration that
+   * lapses without a refresh answer). Optional: fakes may omit it.
+   */
+  stateChange?: { addListener(listener: (state: string) => void): unknown };
 }
 
 export interface UaDelegate {
@@ -74,10 +85,57 @@ const RECONNECT_ATTEMPT_TIMEOUT_MS = 15000;
 // OPTIONS never arm the watchdog, so registration-refresh-only silence stays legal.
 const LIVENESS_FLOOR_MS = 90000;
 const LIVENESS_GAP_MULTIPLIER = 3;
-// A failed REGISTER (rejected or send error) must never be terminal: the cause is usually
-// transient (server restart, post-sleep flap, stale nonce), and if it truly is bad
-// credentials the periodic retry is harmless while the error card keeps telling the user.
-const REGISTER_RETRY_MS = 30000;
+// A failed REGISTER is never terminal (the cause is often transient: a server restart, a
+// post-sleep flap, a stale nonce, a 403 that a registrar answers while it reloads), but it must
+// not be retried at a fixed pace either: servers and SBCs in front of them count failed
+// credentials and ban the source address, so a credential the server will not accept has to be
+// retried ever more rarely. Delays are measured from the rejection (jitter on top); the last
+// entry repeats. See design.md §6.6.
+/** Final 401/403/407: the credential itself was refused. 30 s, 2 min, 5 min, then 10 min. */
+const CREDENTIAL_REJECTED_LADDER_MS = [30_000, 120_000, 300_000, 600_000];
+/** Any other final response, or none: 30 s, 60 s, 2 min, then 5 min. */
+const SERVER_LADDER_MS = [30_000, 60_000, 120_000, 300_000];
+/** An explicit retry (Retry now, focus, resync, reconnect) may pull a rejected credential's next attempt this close, never closer. */
+const CREDENTIAL_GATE_CAP_MS = 120_000;
+/** A server's Retry-After is honoured as a floor, but a bad value must not park the phone for good. */
+const MAX_RETRY_AFTER_S = 3600;
+
+/** What the server (or the lack of one) said to a failed REGISTER. */
+interface RegisterFailure {
+  cause: RegistrationFailure;
+  /** SIP status of the final response, null when there was none. */
+  status: number | null;
+  reason: string;
+  /** Retry-After in whole seconds, null when absent or not an integer. */
+  retryAfterS: number | null;
+}
+
+/**
+ * Classifies a REGISTER that SIP.js reported as rejected. SIP.js answers the first 401/407
+ * challenge itself and resends with credentials (UserAgentClient.authenticationGuard), so a
+ * 401/407 that reaches `onReject` is the answer to a REGISTER that carried them: the
+ * credential is refused. (The rare exception, a 401 with no usable challenge, is the same
+ * dead end for a phone that cannot authenticate.) 403 is a refusal of the credential by
+ * definition. Everything else, including SIP.js's locally generated 408 and 503, is the
+ * server's or the network's state, not the credential's.
+ */
+export function classifyRegisterRejection(response?: ResponseLike): RegisterFailure {
+  const status = response?.message?.statusCode ?? null;
+  const cause: RegistrationFailure =
+    status === null
+      ? "NOT_SENT"
+      : status === 401 || status === 403 || status === 407
+        ? "CREDENTIAL_REJECTED"
+        : "SERVER_REFUSED";
+  const header = response?.message?.getHeader?.("retry-after");
+  const parsed = header !== undefined ? Number.parseInt(header, 10) : NaN;
+  return {
+    cause,
+    status,
+    reason: describeResponse(response),
+    retryAfterS: Number.isFinite(parsed) && parsed >= 0 ? parsed : null
+  };
+}
 
 /** RFC 3261 default when a 200 OK names no expiry of its own. */
 const DEFAULT_REGISTRATION_EXPIRES_S = 600;
@@ -146,7 +204,18 @@ export class SipRuntime {
   private registrationExpiresAt: number | null = null;
   /** The pending reconnect or re-register attempt the panel counts down to. */
   private reconnectProgress: ReconnectProgress | null = null;
-  private registerAttempts = 0;
+  /**
+   * Consecutive failed REGISTERs since the last accepted one (or the last start with a
+   * different config). One counter for every cause: it only ever rises, so a change of cause
+   * can never speed attempts up. Survives stop()/start() of the same config.
+   */
+  private registerFailures = 0;
+  /** No REGISTER may be sent before this epoch ms, whoever asks. 0 = open. */
+  private registerNotBefore = 0;
+  /** The failure behind the current ladder position, re-raised while a gated start waits. */
+  private lastFailure: { cause: RegistrationFailure; status: number | null; reason: string } | null = null;
+  /** Config (JSON) the ladder and gate belong to; a start with another one clears them. */
+  private ladderConfigKey: string | null = null;
   /**
    * Why each currently-raised error happened, in the server's or the browser's words. Keyed by
    * code so the reported detail always belongs to the error the UI actually displays (which
@@ -239,7 +308,16 @@ export class SipRuntime {
   /** The fault the UI will display (highest priority), with its reason attached. */
   private lastError(): FaultDetail | null {
     const code = selectDisplayError([...this.errors]);
-    return code ? { code, reasonPhrase: this.errorReasons.get(code) ?? "" } : null;
+    if (!code) {
+      return null;
+    }
+    const failure = code === "REGISTRATION_FAILED" ? this.lastFailure : null;
+    return {
+      code,
+      reasonPhrase: this.errorReasons.get(code) ?? "",
+      failure: failure?.cause ?? null,
+      sipStatus: failure?.status ?? null
+    };
   }
 
   /** Forget a held-back config: a grant arriving later no longer restarts anything. */
@@ -352,7 +430,12 @@ export class SipRuntime {
     this.errors.clear();
     this.errorReasons.clear();
     this.attemptQueued = false;
-    this.registerAttempts = 0;
+    // The ladder and gate belong to the credential: the same config restarting (a page reload
+    // re-sending what the server already refused) keeps them, a different one starts clean so
+    // a fresh provision registers on its first attempt.
+    if (JSON.stringify(config) !== this.ladderConfigKey) {
+      this.resetRegisterLadder();
+    }
     const gen = ++this.generation;
     this.micStopDeferred = false;
     this.ensureMicWatch();
@@ -391,7 +474,7 @@ export class SipRuntime {
       // rejects) would otherwise throw out of start() into a void-ed caller, leaving `running`
       // true and the runtime wedged with no status to explain it. Report it as what it is.
       diag("sip", "UA construction failed", { error: String(e) });
-      this.raiseError("REGISTRATION_FAILED", String(e));
+      this.recordFailure({ cause: "NOT_SENT", status: null, reason: String(e) });
       this.phase = "stopped";
       this.running = false;
       this.report();
@@ -418,13 +501,59 @@ export class SipRuntime {
     await this.register(gen);
   }
 
-  // `gen` is the generation captured by the caller (start()/attemptReconnect()) before this
-  // REGISTER was sent. A stop() (or a newer start()) can bump this.generation while the
-  // REGISTER is still in flight; when its callbacks/rejection finally arrive, they must not
-  // resurrect phase/errors for a runtime instance that has since been torn down or restarted.
+  private resetRegisterLadder(): void {
+    this.registerFailures = 0;
+    this.registerNotBefore = 0;
+    this.lastFailure = null;
+    this.ladderConfigKey = null;
+    this.clearRegisterTimer();
+  }
+
+  private clearRegisterTimer(): void {
+    if (this.registerRetryTimer) {
+      clearTimeout(this.registerRetryTimer);
+      this.registerRetryTimer = null;
+    }
+  }
+
+  private recordFailure(failure: { cause: RegistrationFailure; status: number | null; reason: string }): void {
+    this.lastFailure = failure;
+    this.raiseError("REGISTRATION_FAILED", failure.reason);
+  }
+
+  /**
+   * The single way a REGISTER leaves this runtime (start, reconnect, retry timer, Retry now,
+   * focus nudge, resync all land here), so the gate cannot be bypassed. While the gate is
+   * closed the request is not dropped: it is scheduled for the moment the gate opens. The
+   * gate only ever exists while registration is already failed; it never delays anything on
+   * a registered phone, and no timer here decides whether an INVITE is answerable.
+   *
+   * `gen` is the generation captured by the caller (start()/attemptReconnect()) before this
+   * REGISTER was sent. A stop() (or a newer start()) can bump this.generation while the
+   * REGISTER is still in flight; when its callbacks/rejection finally arrive, they must not
+   * resurrect phase/errors for a runtime instance that has since been torn down or restarted.
+   */
   private async register(gen: number): Promise<void> {
+    if (!this.registerer) {
+      return;
+    }
+    const wait = this.registerNotBefore - Date.now();
+    if (wait > 0 && this.lastFailure) {
+      // Still failed from the user's point of view, even when a restart cleared the error.
+      this.recordFailure(this.lastFailure);
+      this.phase = "registering";
+      this.registrationExpiresAt = null;
+      this.armRegisterTimer(gen, wait);
+      this.report();
+      return;
+    }
+    // Sending now: this attempt replaces whatever was scheduled, so a manual retry consumes
+    // the ladder step instead of adding an attempt next to the pending one.
+    this.clearRegisterTimer();
+    // Every outcome of this REGISTER, and of the refreshes SIP.js sends later by itself
+    // (the adapter re-applies this delegate to them), comes back through these two callbacks.
     await this.registerer
-      ?.register({
+      .register({
         requestDelegate: {
           onAccept: (response) => {
             if (gen !== this.generation) {
@@ -435,7 +564,7 @@ export class SipRuntime {
             this.clearError("CONNECTION_LOST");
             this.reconnecting = false;
             this.attempts = 0;
-            this.registerAttempts = 0;
+            this.resetRegisterLadder();
             this.reconnectProgress = null;
             this.registrationExpiresAt = Date.now() + parseExpiresSeconds(response) * 1000;
             this.report();
@@ -444,15 +573,9 @@ export class SipRuntime {
             if (gen !== this.generation) {
               return;
             }
-            const reason = describeResponse(response);
-            diag("sip", "REGISTER rejected", { reason });
-            this.raiseError("REGISTRATION_FAILED", reason);
-            this.registrationExpiresAt = null;
-            // Never leave a stale "ready" behind a rejected re-register.
-            this.phase = "registering";
-            // Schedule before reporting so the status already carries the retry countdown.
-            this.scheduleRegisterRetry(gen);
-            this.report();
+            const failure = classifyRegisterRejection(response);
+            diag("sip", "REGISTER rejected", { reason: failure.reason, cause: failure.cause });
+            this.onRegisterFailed(gen, failure);
           }
         }
       })
@@ -461,23 +584,48 @@ export class SipRuntime {
           return;
         }
         diag("sip", "REGISTER send failed", { error: String(e) });
-        this.raiseError("REGISTRATION_FAILED", "the REGISTER request could not be sent");
-        this.registrationExpiresAt = null;
-        this.phase = "registering";
-        this.scheduleRegisterRetry(gen);
-        this.report();
+        this.onRegisterFailed(gen, {
+          cause: "NOT_SENT",
+          status: null,
+          reason: "the REGISTER request could not be sent",
+          retryAfterS: null
+        });
       });
   }
 
-  private scheduleRegisterRetry(gen: number): void {
-    if (this.registerRetryTimer) {
-      clearTimeout(this.registerRetryTimer);
-    }
+  private onRegisterFailed(gen: number, failure: RegisterFailure): void {
+    this.recordFailure(failure);
+    this.registrationExpiresAt = null;
+    // Never leave a stale "ready" behind a rejected re-register or refresh.
+    this.phase = "registering";
+    // Schedule before reporting so the status already carries the retry countdown.
+    this.scheduleRegisterRetry(gen, failure);
+    this.report();
+  }
+
+  /** Next attempt after a failure: the cause's ladder step, never sooner than Retry-After. */
+  private scheduleRegisterRetry(gen: number, failure: RegisterFailure): void {
+    const ladder = failure.cause === "CREDENTIAL_REJECTED" ? CREDENTIAL_REJECTED_LADDER_MS : SERVER_LADDER_MS;
+    const base = ladder[Math.min(this.registerFailures, ladder.length - 1)];
+    this.registerFailures++;
     // Same jitter rationale as the reconnect ladder: after a server restart, every client's
-    // failed registration would otherwise retry on the same 30s beat.
-    const delay = REGISTER_RETRY_MS + Math.random() * REGISTER_RETRY_MS * BACKOFF_JITTER_FACTOR;
-    this.registerAttempts++;
-    this.reconnectProgress = { attempt: this.registerAttempts, nextAttemptAt: Date.now() + delay };
+    // failed registration would otherwise retry on the same beat. Upward only, so the
+    // documented minimum intervals hold.
+    const jittered = base + Math.random() * base * BACKOFF_JITTER_FACTOR;
+    const retryAfterMs = failure.retryAfterS === null ? 0 : Math.min(failure.retryAfterS, MAX_RETRY_AFTER_S) * 1000;
+    // The gate is the earliest an explicit request may pull the attempt to. A rejected
+    // credential's is the ladder step capped at two minutes; a server that refused or was
+    // unreachable can be asked again at once, unless it said when to come back.
+    const credentialGate = failure.cause === "CREDENTIAL_REJECTED" ? Math.min(base, CREDENTIAL_GATE_CAP_MS) : 0;
+    this.registerNotBefore = Date.now() + Math.max(credentialGate, retryAfterMs);
+    this.ladderConfigKey = this.config ? JSON.stringify(this.config) : this.ladderConfigKey;
+    this.armRegisterTimer(gen, Math.max(jittered, retryAfterMs));
+  }
+
+  /** The one pending register timer; arming replaces it. */
+  private armRegisterTimer(gen: number, delay: number): void {
+    this.clearRegisterTimer();
+    this.reconnectProgress = { attempt: this.registerFailures, nextAttemptAt: Date.now() + delay };
     this.registerRetryTimer = setTimeout(() => {
       this.registerRetryTimer = null;
       if (!this.running || gen !== this.generation || this.phase === "ready") {
@@ -498,6 +646,22 @@ export class SipRuntime {
     this.ua = ua;
     this.registerer = registerer;
     this.uaNeedsStart = true;
+    // Backstop: the registration lapsed without a REGISTER answer reaching the delegate
+    // (SIP.js's own "Registration expired" timer). A rejection also moves the state to
+    // Unregistered, just before it calls onReject, so judge it only after that has run.
+    const gen = this.generation;
+    registerer.stateChange?.addListener((state) => {
+      if (state !== "Unregistered") {
+        return;
+      }
+      queueMicrotask(() => {
+        if (!this.running || gen !== this.generation || this.registerer !== registerer || this.phase !== "ready") {
+          return;
+        }
+        diag("sip", "registration lapsed without a response");
+        this.onRegisterFailed(gen, { cause: "NOT_SENT", status: null, reason: "the registration expired", retryAfterS: null });
+      });
+    });
     // Fresh transport: restart the liveness clock and re-learn the server's ping cadence
     // (a gap measured across the rebuild would span the dead period and inflate the threshold).
     this.lastInboundMs = Date.now();
@@ -702,6 +866,7 @@ export class SipRuntime {
     // Invalidate any in-flight attempt/register continuation before tearing the UA down,
     // exactly like stop()/start() do, so a wedged attempt's late timeout cannot double-rebuild.
     this.generation++;
+    this.clearRegisterTimer(); // the reconnect that follows registers again, through the gate
     this.reconnecting = true;
     this.attempts = 0;
     this.report();
