@@ -83,7 +83,7 @@ Reconnect  Test microphone  Copy diagnostics  Settings  v1.2.1
 - **Microphone** names the device and shows a live input level, measured in the offscreen
   document and streamed only while a panel is open. The content script never touches the mic.
 - A fault replaces the row it belongs to, banded red, naming the server's reason and what to do —
-  `Registration failed (403 Forbidden) — check password in Settings` — with a retry countdown
+  `Registration failed (403 Forbidden) — check account and password in Settings` — with a retry countdown
   while the runtime backs off.
 - The footer carries exactly one emphasised action. While a fault is up, that action replaces
   `Reconnect` and is the recovery step for that fault (`Retry now`, `Enable microphone`,

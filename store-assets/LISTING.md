@@ -45,7 +45,7 @@ HOW IT WORKS
   server, signalling health with the registration expiry counting down, your
   microphone with its device name and a live input level, and TURN readiness
 • A fault opens the panel on its own, names the server's own reason — "Registration
-  failed (403 Forbidden) — check password in Settings" — counts down to the next
+  failed (403 Forbidden) — check account and password in Settings" — counts down to the next
   retry, and offers the one action that fixes it. Put it away with the button, a
   click elsewhere, or Escape — the red badge keeps reporting the fault, and the
   same fault will not push the panel back open
