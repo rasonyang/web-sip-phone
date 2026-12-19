@@ -11,7 +11,14 @@ import { clearAccount, loadConfig, saveConfig } from "../../src/background/confi
 
 describe("config store", () => {
   it("returns defaults when empty", async () => {
-    expect(await loadConfig()).toEqual({ account: null, allowSites: [], turn: null, dotPosition: null, manualOverride: false });
+    expect(await loadConfig()).toEqual({
+      account: null,
+      allowSites: [],
+      stunUrl: "",
+      turn: null,
+      dotPosition: null,
+      manualOverride: false
+    });
   });
 
   it("saves and merges patches", async () => {
@@ -22,14 +29,30 @@ describe("config store", () => {
     expect(cfg.allowSites).toEqual(["crm.example.com"]);
   });
 
-  it("clearAccount clears SIP account and TURN credentials, keeps sites", async () => {
+  it("round-trips the STUN URL through its own key", async () => {
+    await saveConfig({ stunUrl: "stun:stun.example.com:3478" });
+    expect(fake._localData).toEqual({ "websipphone.stun": "stun:stun.example.com:3478" });
+    expect((await loadConfig()).stunUrl).toBe("stun:stun.example.com:3478");
+  });
+
+  it("reads an install that predates the STUN setting as having no STUN server", async () => {
+    const turn = { enabled: true, url: "turn:t", username: "tu", credential: "tc" };
+    fake._localData["websipphone.turn"] = turn;
+    const cfg = await loadConfig();
+    expect(cfg.stunUrl).toBe("");
+    expect(cfg.turn).toEqual(turn);
+  });
+
+  it("clearAccount clears SIP account, STUN and TURN settings, keeps sites", async () => {
     await saveConfig({
       account: { domain: "d", username: "u", password: "p" },
+      stunUrl: "stun:stun.example.com:3478",
       turn: { enabled: true, url: "turn:t", username: "tu", credential: "tc" },
       allowSites: ["crm.example.com"]
     });
     const cfg = await clearAccount();
     expect(cfg.account).toBeNull();
+    expect(cfg.stunUrl).toBe("");
     expect(cfg.turn).toBeNull();
     expect(cfg.allowSites).toEqual(["crm.example.com"]);
   });

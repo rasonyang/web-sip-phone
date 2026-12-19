@@ -39,7 +39,7 @@ local answer/hold/hangup, DTMF, transfer, multiple accounts, concurrent calls, v
   This matters twice over in an offscreen document: Chrome throttles background timers to the
   one-minute grid and may drop them entirely, and a switch such as FreeSWITCH `mod_callcenter`
   can hold an agent out of rotation for a full `reject_delay_time` after a single 486.
-- **Changing the account or TURN settings during a call is deferred until the call ends.** Saving
+- **Changing the account, STUN or TURN settings during a call is deferred until the call ends.** Saving
   new settings restarts the SIP runtime so the new credentials take effect immediately, except
   while a call is in progress — a settings edit must not drop a live call, so the restart waits
   for the call to end.

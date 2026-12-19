@@ -128,7 +128,7 @@ function desiredRuntimeConfig(): RuntimeConfig {
       // carrying both would let the UA fall back to a plaintext secret that is not ours.
       a1Hash: provisioned.a1Hash,
       credentialSource: "provisioned",
-      iceServers: iceServers(config.turn)
+      iceServers: iceServers(config.stunUrl, config.turn)
     };
   }
   const account = config.account!;
@@ -139,7 +139,7 @@ function desiredRuntimeConfig(): RuntimeConfig {
     username: account.username,
     password: account.password,
     credentialSource: "manual",
-    iceServers: iceServers(config.turn)
+    iceServers: iceServers(config.stunUrl, config.turn)
   };
 }
 
@@ -357,7 +357,7 @@ function evaluate(): Promise<void> {
           runtimeIdentity = identityOf(runtimeConfig);
           micMeterOn = false; // a fresh runtime starts with metering off
         } else if (key !== runtimeConfigKey && !callActive()) {
-          // Account/TURN changed while the runtime is up. SipRuntime.start() is a no-op
+          // Account/STUN/TURN changed while the runtime is up. SipRuntime.start() is a no-op
           // while running, so an explicit stop must precede the restart. Deferred while a
           // call is in progress (a settings edit must not drop a live call); the
           // offscreen/status handler re-evaluates once the call ends.

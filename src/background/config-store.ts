@@ -9,6 +9,7 @@ import { DEFAULT_CONFIG, type WebSipPhoneConfig } from "../shared/config.js";
 const KEYS = {
   account: "websipphone.account",
   allowSites: "websipphone.allowSites",
+  stunUrl: "websipphone.stun",
   turn: "websipphone.turn",
   dotPosition: "websipphone.dotPosition",
   manualOverride: "websipphone.manualOverride"
@@ -21,6 +22,7 @@ export async function loadConfig(): Promise<WebSipPhoneConfig> {
   return {
     account: (items[KEYS.account] as WebSipPhoneConfig["account"] | undefined) ?? DEFAULT_CONFIG.account,
     allowSites: (items[KEYS.allowSites] as WebSipPhoneConfig["allowSites"] | undefined) ?? DEFAULT_CONFIG.allowSites,
+    stunUrl: (items[KEYS.stunUrl] as string | undefined) ?? DEFAULT_CONFIG.stunUrl,
     turn: (items[KEYS.turn] as WebSipPhoneConfig["turn"] | undefined) ?? DEFAULT_CONFIG.turn,
     dotPosition: (items[KEYS.dotPosition] as WebSipPhoneConfig["dotPosition"] | undefined) ?? DEFAULT_CONFIG.dotPosition,
     manualOverride: (items[KEYS.manualOverride] as boolean | undefined) ?? DEFAULT_CONFIG.manualOverride
@@ -31,6 +33,7 @@ export async function saveConfig(patch: Partial<WebSipPhoneConfig>): Promise<Web
   const toWrite: Record<string, unknown> = {};
   if ("account" in patch) toWrite[KEYS.account] = patch.account;
   if ("allowSites" in patch) toWrite[KEYS.allowSites] = patch.allowSites;
+  if ("stunUrl" in patch) toWrite[KEYS.stunUrl] = patch.stunUrl;
   if ("turn" in patch) toWrite[KEYS.turn] = patch.turn;
   if ("dotPosition" in patch) toWrite[KEYS.dotPosition] = patch.dotPosition;
   if ("manualOverride" in patch) toWrite[KEYS.manualOverride] = patch.manualOverride;
@@ -40,7 +43,7 @@ export async function saveConfig(patch: Partial<WebSipPhoneConfig>): Promise<Web
   return loadConfig();
 }
 
-/** Sign out: clearing the account also clears TURN credentials (design.md §19) and any manual override. */
+/** Sign out: clearing the account also clears the STUN and TURN settings (design.md §19) and any manual override. */
 export async function clearAccount(): Promise<WebSipPhoneConfig> {
-  return saveConfig({ account: null, turn: null, manualOverride: false });
+  return saveConfig({ account: null, stunUrl: "", turn: null, manualOverride: false });
 }

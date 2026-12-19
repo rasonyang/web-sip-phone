@@ -65,8 +65,10 @@
         <p class="hint">Web SIP Phone needs microphone access to carry call audio.</p>
         <button id="mic-test">Test microphone</button>
         <p id="mic-status" class="status" role="status"></p>
-        <h3>TURN</h3>
-        <p class="hint">Default STUN: stun:stun.l.google.com:19302. Configure TURN only if calls fail to carry audio. Changes affect subsequent calls only.</p>
+        <h3>STUN and TURN</h3>
+        <p class="hint">No STUN server is used unless you set one here. Set STUN or TURN only if calls fail to carry audio. Changes affect subsequent calls only.</p>
+        <label>STUN URL <input id="stun-url" placeholder="stun:stun.example.com:3478" autocomplete="off" /></label>
+        <p id="stun-error" class="error" role="alert"></p>
         <label class="check"><input id="turn-enabled" type="checkbox" /> Enable TURN</label>
         <label>TURN URL <input id="turn-url" placeholder="turn:turn.example.com:3478" autocomplete="off" /></label>
         <label>TURN Username <input id="turn-username" autocomplete="off" /></label>
@@ -76,7 +78,7 @@
             <button id="turn-cred-toggle" type="button" aria-label="Show credential">👁</button>
           </span>
         </label>
-        <div class="actions"><button id="turn-save">Save TURN Settings</button></div>
+        <div class="actions"><button id="turn-save">Save STUN/TURN Settings</button></div>
       </section>
 
       <section id="section-about" hidden>

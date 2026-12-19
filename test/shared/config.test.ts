@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_STUN, deriveEndpoints, iceServers, isAccountComplete } from "../../src/shared/config.js";
+import { deriveEndpoints, iceServers, isAccountComplete } from "../../src/shared/config.js";
 
 describe("deriveEndpoints", () => {
   it("derives SIP URI and the default wss server URL from hostname + account", () => {
@@ -42,18 +42,28 @@ describe("isAccountComplete", () => {
 });
 
 describe("iceServers", () => {
-  it("returns Google STUN by default", () => {
-    expect(iceServers(null)).toEqual([{ urls: DEFAULT_STUN }]);
+  const STUN = "stun:stun.example.com:3478";
+  const turn = { enabled: true, url: "turn:turn.example.com:3478", username: "u", credential: "c" };
+  const TURN_SERVER = { urls: "turn:turn.example.com:3478", username: "u", credential: "c" };
+
+  it("is empty when nothing is configured", () => {
+    expect(iceServers("", null)).toEqual([]);
   });
-  it("appends TURN only when enabled", () => {
-    const turn = { enabled: true, url: "turn:turn.example.com:3478", username: "u", credential: "c" };
-    expect(iceServers(turn)).toEqual([
-      { urls: DEFAULT_STUN },
-      { urls: "turn:turn.example.com:3478", username: "u", credential: "c" }
-    ]);
-    expect(iceServers({ ...turn, enabled: false })).toEqual([{ urls: DEFAULT_STUN }]);
+  it("returns STUN only", () => {
+    expect(iceServers(STUN, null)).toEqual([{ urls: STUN }]);
   });
-  it("returns STUN only when enabled but url is empty", () => {
-    expect(iceServers({ enabled: true, url: "", username: "", credential: "" })).toEqual([{ urls: DEFAULT_STUN }]);
+  it("returns TURN only", () => {
+    expect(iceServers("", turn)).toEqual([TURN_SERVER]);
+  });
+  it("puts STUN before TURN when both are configured", () => {
+    expect(iceServers(STUN, turn)).toEqual([{ urls: STUN }, TURN_SERVER]);
+  });
+  it("leaves out TURN when it is disabled", () => {
+    expect(iceServers("", { ...turn, enabled: false })).toEqual([]);
+    expect(iceServers(STUN, { ...turn, enabled: false })).toEqual([{ urls: STUN }]);
+  });
+  it("leaves out TURN when it is enabled but its url is empty", () => {
+    expect(iceServers("", { ...turn, url: "" })).toEqual([]);
+    expect(iceServers(STUN, { ...turn, url: "" })).toEqual([{ urls: STUN }]);
   });
 });

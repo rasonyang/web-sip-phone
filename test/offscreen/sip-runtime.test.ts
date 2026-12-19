@@ -57,7 +57,7 @@ const CONFIG: RuntimeConfig = {
   username: "1001",
   password: "pw",
   credentialSource: "manual",
-  iceServers: [{ urls: "stun:stun.l.google.com:19302" }]
+  iceServers: [{ urls: "stun:stun.example.com:3478" }]
 };
 
 class FakeUa implements UaLike {

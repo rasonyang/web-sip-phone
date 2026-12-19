@@ -22,3 +22,8 @@ for (const size of [16, 48, 128]) {
   writeFileSync(`static/icons/icon-${size}.png`, png);
 }
 console.log("Icons written to static/icons/");
+
+// The logo Partner Center asks for on the Edge Add-ons listing. Not part of the extension.
+const logo = new Resvg(ICON_SVG, { fitTo: { mode: "width", value: 300 } }).render().asPng();
+writeFileSync("store-assets/edge-logo-300.png", logo);
+console.log("Wrote store-assets/edge-logo-300.png");

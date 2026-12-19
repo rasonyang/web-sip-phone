@@ -1,10 +1,12 @@
-# Chrome Web Store listing — Web SIP Phone
+# Store listings — Web SIP Phone (Chrome Web Store and Microsoft Edge Add-ons)
 
-The source of truth for the store listing copy. Every state word below is read off
+The source of truth for the listing copy in both stores. One text serves both, so it names no
+browser: Edge Add-ons policy 1.1.2 forbids references to other browsers. What only Partner Center
+asks for is under [Microsoft Edge Add-ons](#microsoft-edge-add-ons). Every state word below is read off
 `src/content/view.ts` (`dotFor()`, `labelFor()`, `FAULT_TITLE`, `FAULT_COPY`) — if the UI copy
 changes, change it here in the same commit.
 
-- **Category:** Workflow & Planning
+- **Category (Chrome Web Store):** Workflow & Planning
 - **Language:** English
 - **Version:** 1.2.1
 - **Privacy policy URL:** https://github.com/rasonyang/web-sip-phone/blob/main/PRIVACY.md
@@ -66,7 +68,7 @@ REQUIREMENTS
 • A SIP server reachable over WSS — or over ws:// if it is on your private network
   (e.g. FreeSWITCH with wss-binding)
 • Microphone access, granted once from Settings → Advanced → Test microphone
-• Chrome 116 or newer
+• Browser version 116 or newer
 ```
 
 ## Single purpose
@@ -78,10 +80,10 @@ connection health on the sites the user allows.
 
 | Permission | Justification |
 | --- | --- |
-| `storage` | Stores the user's SIP account settings, allowed-sites list, optional TURN settings and the widget's dragged position locally via `chrome.storage.local`. Nothing is sent anywhere. |
+| `storage` | Stores the user's SIP account settings, allowed-sites list, optional STUN/TURN settings and the widget's dragged position locally in the browser's extension storage. Nothing is sent anywhere. |
 | `offscreen` | Manifest V3 service workers cannot hold a WebRTC peer connection, a WebSocket or a media stream. The SIP.js user agent, the SIP-over-WSS link, the microphone and remote audio playback all live in a single offscreen document. |
 | `scripting` | Registers the content script dynamically for exactly the hostnames the user added to Allow Sites, so the status widget appears only there — not on every page. |
-| `optional_host_permissions` (`https://*/*`, `http://*/*`) | Requested at the moment the user adds a site in Settings, one hostname at a time via `chrome.permissions.request`, and revoked when the site is removed. Never requested at install time. HTTP is only ever requested for private-network addresses (`localhost` and any `.localhost` name, `127.x`, `10.x`, `172.16.x`-`172.31.x`, `192.168.x`) so a user can test against a development or on-premise SIP server; every public host is requested over HTTPS only. The broad `http://*/*` pattern is needed because Chrome match patterns cannot express an IP range. The granted sites are also the only tabs whose address the extension can see: it uses them to tell whether an allowed-site tab is open, holding the registration only while one is and unregistering when the last one closes. No `tabs` permission is requested. |
+| `optional_host_permissions` (`https://*/*`, `http://*/*`) | Requested at the moment the user adds a site in Settings, one hostname at a time, and revoked when the site is removed. Never requested at install time. HTTP is only ever requested for private-network addresses (`localhost` and any `.localhost` name, `127.x`, `10.x`, `172.16.x`-`172.31.x`, `192.168.x`) so a user can test against a development or on-premise SIP server; every public host is requested over HTTPS only. The broad `http://*/*` pattern is needed because extension match patterns cannot express an IP range. The granted sites are also the only tabs whose address the extension can see: it uses them to tell whether an allowed-site tab is open, holding the registration only while one is and unregistering when the last one closes. No `tabs` permission is requested. |
 
 ## Remote code
 
@@ -105,7 +107,7 @@ Nothing is fetched and executed at runtime.
 | `1-ready-green.png` | The collapsed headset button docked top-right on a business page, green badge |
 | `2-status-panel.png` | The Voice connection panel: extension identity, signaling with expiry countdown, microphone with level meter, TURN |
 | `3-on-a-call.png` | A call in progress — the button tinted, the badge still green |
-| `4-options.png` | The options page: Account, Allow Sites, Advanced |
+| `4-options.png` | The options page at Allow Sites, with one site added |
 
 `demo.mp4` is the reviewer walkthrough: register → panel → auto-answered call → hangup.
 
@@ -117,7 +119,81 @@ loopback, and drives headless Chrome over CDP to capture it at exactly 1280x800.
 visible is the shipped component; only the values (extension, expiry, mic level) are scripted,
 and they are frozen so a re-shoot produces the same countdown rather than a fresh diff.
 
-Shot 4 is the options page, taken by hand. Keep a fake account in it — never a real password.
+Shot 4 is the options page at Allow Sites with `crm.example.com` added, taken by hand at 1280x800 from a
+fresh profile. Nothing personal in it: no real host, account or password.
 
 A live shoot is still the authenticity check before a submission that changes the widget: load
 the unpacked build, register against a real server, and confirm the page matches these three.
+
+## Microsoft Edge Add-ons
+
+What Partner Center asks for beyond the text above, in the order of its pages
+([how to publish](https://learn.microsoft.com/en-us/microsoft-edge/extensions/publish/publish-extension),
+[developer policies](https://learn.microsoft.com/en-us/legal/microsoft-edge/extensions/developer-policies)).
+
+| Page | Field | Value |
+| --- | --- | --- |
+| Packages | Package | `web-sip-phone-<version>-edge.zip` from `npm run package`. The other zip is rejected: its manifest has a `key` |
+| Availability | Visibility | Public |
+| Availability | Markets | All markets, future ones included (the default) |
+| Properties | Category | Communication; if the dropdown has no such entry, Productivity |
+| Properties | Website | https://github.com/rasonyang/web-sip-phone |
+| Properties | Support contact | https://github.com/rasonyang/web-sip-phone/issues |
+| Properties | Mature content | No |
+| Privacy | Single purpose | [Single purpose](#single-purpose) |
+| Privacy | Permission justification | [Permission justifications](#permission-justifications-review-form) |
+| Privacy | Remote code | No, I am not using remote code |
+| Privacy | Data usage | [Data usage disclosures](#data-usage-disclosures) |
+| Privacy | Privacy policy URL | https://github.com/rasonyang/web-sip-phone/blob/main/PRIVACY.md |
+| Store listing | Extension name, short description | Read from the manifest; not editable in the form |
+| Store listing | Description | [Detailed description](#detailed-description): 2,894 characters (250 to 10,000 allowed) |
+| Store listing | Extension logo | `edge-logo-300.png` (300×300), from `npm run gen-icons` |
+| Store listing | Screenshots | `1-ready-green.png`, `2-status-panel.png`, `3-on-a-call.png`, `4-options.png` (1280×800; at most 6) |
+| Store listing | Promotional tiles, video | Optional, left empty. A video must be on YouTube, so `demo.mp4` cannot be uploaded |
+
+### Search terms
+
+At most 7 terms, 30 characters each and 21 words in total. These are 7 terms, 12 words:
+
+```
+SIP phone
+WebRTC
+VoIP
+SIP registration
+call center
+FreeSWITCH
+headset status button
+```
+
+### Notes for certification
+
+**OWNER TODO before submitting:** the extension needs a SIP server to connect to. Policies 1.3.1 and
+1.3.2 ask for a test account and a server that works during the whole certification (up to seven
+business days). Fill in the three `<...>` values in the form only, never in this file, and say how
+the reviewer can receive a test call.
+
+```
+Web SIP Phone shows the state of a connection to a SIP server. It has no dial pad and no
+call buttons: calls are started and answered by the server.
+
+Without a server:
+1. Installing the extension opens its Settings page at Allow Sites. Enter example.com, click
+   Add, and accept the site permission prompt.
+2. Open https://example.com. A headset button appears at the top right with a red badge and
+   the tooltip "Not connected", because no account is set yet.
+3. In Settings, open Advanced and click Test microphone. Allow the microphone. The page
+   shows "Microphone OK."
+
+With the test account:
+4. In Settings, open Account, enter these values and click Save:
+   Server: <test server>
+   Account: <test account>
+   Password: <test password>
+5. Return to the https://example.com tab. The badge turns amber, then green ("Voice ready").
+   Click the headset button to see the Voice connection panel: the account, the signaling
+   state with the registration expiry counting down, and the microphone level.
+6. Test call: <how the reviewer can receive a call from the test server>. During a call the
+   headset button is tinted and the tooltip reads "On a call".
+7. Close the tab. With no allowed site open and no call in progress, the extension ends its
+   registration.
+```
