@@ -100,6 +100,8 @@ export function installFakeChrome() {
     _tabMessageHandler: null as ((tabId: number, message: unknown) => unknown) | null,
     _grantPermissions: true,
     _offscreenOpen: false,
+    /** What the open offscreen document answers to `runtime/getStatus`; undefined is no answer. */
+    _offscreenStatus: undefined as unknown,
     optionsOpened: 0,
     sentTabMessages,
     sentRuntimeMessages,
@@ -190,6 +192,9 @@ export function installFakeChrome() {
       // Returns unknown so a test can stand in a responder (e.g. the offscreen mic test).
       sendMessage: async (message: unknown): Promise<unknown> => {
         sentRuntimeMessages.push(message);
+        if (fake._offscreenOpen && (message as { type?: string }).type === "runtime/getStatus") {
+          return fake._offscreenStatus;
+        }
         return undefined;
       },
       onMessage: runtimeOnMessage,

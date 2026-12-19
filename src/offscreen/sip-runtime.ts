@@ -953,7 +953,12 @@ export class SipRuntime {
   }
 
   private report(): void {
-    this.deps.onStatus({
+    this.deps.onStatus(this.status());
+  }
+
+  /** The status as of now: what the last report said, or would say. */
+  status(): OffscreenStatus {
+    return {
       phase: this.phase,
       errors: [...this.errors],
       reconnecting: this.reconnecting,
@@ -964,6 +969,6 @@ export class SipRuntime {
       micDeviceLabel: this.micLabel,
       micLevel: this.deps.micLevel?.() ?? null,
       lastError: this.lastError()
-    });
+    };
   }
 }
