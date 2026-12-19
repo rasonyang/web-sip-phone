@@ -1,8 +1,8 @@
 # Web SIP Phone
 
-A Chrome extension that maintains a WebRTC SIP voice link and shows a small draggable **headset
-button** on configured business pages, with a status badge on its top-right corner. The badge
-reports connection health only:
+An extension for Chrome and Microsoft Edge that maintains a WebRTC SIP voice link and shows a small
+draggable **headset button** on configured business pages, with a status badge on its top-right
+corner. The badge reports connection health only:
 
 | Badge | Meaning | Tooltip |
 | --- | --- | --- |
@@ -29,18 +29,23 @@ the page's own softphone bar owns all call-facing UI. SIP support comes from a
 - `npm install` (builds the pinned SIP.js fork from git — first run is slow)
 - `npm run gen-icons && npm run build` → `dist/`
 - `npm test` — unit + integration tests (Vitest)
-- `npm run package` — store-submittable zip
+- `npm run package` — builds, then writes one zip per store from the same files:
+  `web-sip-phone-<version>.zip` for the Chrome Web Store, and `web-sip-phone-<version>-edge.zip` for
+  Microsoft Edge Add-ons, whose manifest has no `key` (Partner Center rejects one). `dist/` keeps the
+  `key`
+- `npm run gen-icons` also writes `store-assets/edge-logo-300.png`, the logo for the Edge listing
 - `npm run demo` — serves `store-assets/demo-page/` on http://localhost:8100, the stand-in business
   page used for the store screenshots (add `localhost` under Allow Sites)
 - `npm run shoot` — re-takes store screenshots 1–3 from source (headless Chrome, 1280×800)
 
 ## Load unpacked
-1. chrome://extensions → enable Developer mode → Load unpacked → select `dist/`.
+1. `chrome://extensions` in Chrome or `edge://extensions` in Edge → enable Developer mode → Load unpacked → select `dist/`.
 2. The options page opens on first install, at Allow Sites.
 
 ## FreeSWITCH prerequisites
 See docs/FREESWITCH.md: a WebSocket binding in the verto/sofia profile — `wss-binding` plus TLS
-certs, or `ws-binding` on a trusted network — `Call-Info <...>;answer-after=0` on agent-first
+certs, or `ws-binding` on a trusted network — `apply-candidate-acl` on that profile (without it
+calls drop as soon as they are answered), `Call-Info <...>;answer-after=0` on agent-first
 originations, and `uuid_phone_event <uuid> talk|hold` for remote answer/hold/resume.
 
 ## Configuration
@@ -56,11 +61,12 @@ originations, and `uuid_phone_event <uuid> talk|hold` for remote answer/hold/res
   scheme, port or path in the box. Ports never take part in matching, so one entry covers every port
   on that host. HTTPS only, except private-network addresses (`localhost` and any `.localhost` name,
   `127.x`, `10.x`, `172.16.x`–`172.31.x`, `192.168.x`), which are also allowed over HTTP. Adding a
-  site triggers a Chrome per-site permission prompt; removing revokes it. Registration only happens
+  site triggers a per-site permission prompt from the browser; removing revokes it. Registration only happens
   while at least one Allow Site tab is open.
 - **Microphone**: use *Advanced → Test microphone* once to grant access. Without it Web SIP Phone will
   not register and shows "Microphone unavailable".
-- **STUN/TURN**: Google STUN by default; optional TURN under Advanced (takes effect on the next call).
+- **STUN/TURN**: none by default. Set a STUN server, a TURN server or both under Advanced, only if
+  calls fail to carry audio (takes effect on the next call).
 
 ## The Voice connection panel
 Clicking the widget opens a panel that answers *who am I on this system, and what is likely to
@@ -231,10 +237,14 @@ itself on the next grant.
 **Deep links.** `chrome-extension://<extensionId>/options.html?site=<hostname>` opens Options on
 Allow Sites with a one-click *Allow &lt;hostname&gt;* button, and closes itself once granted if a page
 opened it. `chrome-extension://<extensionId>/options.html#microphone` opens Advanced at the
-microphone test. `extensionId` comes from the `hello` reply — do not hard-code it. The manifest
-carries the Web Store public `key`, so an unpacked build from `dist/` gets the same id as the store
-listing (`dkhaojcfjdcdpldokeokajkmambkbacp`); Chrome will not run both at once, so disable the store
-copy while loading unpacked.
+microphone test. The id depends on where the copy came from, so a page must take `extensionId` from
+the `hello` reply and never hard-code it:
+
+- The Chrome Web Store copy and an unpacked build from `dist/` are both
+  `dkhaojcfjdcdpldokeokajkmambkbacp`, because the manifest carries the Web Store public `key`. The
+  browser will not run both at once, so disable the store copy while loading unpacked.
+- The Microsoft Edge Add-ons copy has its own id, assigned by Partner Center. An unpacked build has a
+  different id and would run beside it, so disable the store copy here too.
 
 ```js
 if (!document.documentElement.dataset.webSipPhone) return; // not installed, or site not allowed
@@ -284,9 +294,30 @@ hold (re-INVITE sendonly); `talk` again resumes. See docs/FREESWITCH.md for a fu
 | --- | --- |
 | Registration failed | The panel names the SIP reason (`403 Forbidden` → password, `404` → unknown extension); FreeSWITCH's WebSocket binding reachable at the address in the Server field |
 | Voice server unreachable | Network and WebSocket endpoint (the Server field's scheme, port and path must match the sofia `ws-binding`/`wss-binding`); `Retry now` in the panel; backoff continues automatically |
-| Microphone blocked | Options → Advanced → Test microphone (the panel's own test hands you there — only the Options page can raise Chrome's prompt), or chrome://settings/content/microphone |
+| Microphone blocked | Options → Advanced → Test microphone (the panel's own test hands you there — only the Options page can raise the browser's prompt), or the browser's microphone settings: `chrome://settings/content/microphone`, which Edge opens as its own page |
+| Call drops as soon as it is answered (`INCOMPATIBLE_DESTINATION` in FreeSWITCH) | The sofia profile has no `apply-candidate-acl`, so it refuses the phone's private address; see docs/FREESWITCH.md, "Common to both paths" |
 | Call audio failed | Configure TURN (Advanced); typical on symmetric NAT |
 | No dot on the page | Site listed exactly (no subdomain difference); HTTPS, or HTTP on a private-network address (`localhost`/`.localhost`, `127.x`, `10.x`, `172.16.x`–`172.31.x`, `192.168.x`); permission granted |
+
+## Releases
+Every version goes to both stores.
+
+1. Bump the version in `package.json`, `package-lock.json` (two places), `static/manifest.json`, this
+   README (the panel sample and the presence marker example) and `store-assets/LISTING.md`.
+2. `npm ci && npm run package`, in a checkout with its own `node_modules`: with a symlinked one,
+   esbuild writes the link's target path into the bundle.
+3. Tag the release and publish a GitHub Release with both zips attached.
+4. Submit the version to **both** stores, each with its own zip. `store-assets/LISTING.md` holds the
+   listing text and what each form asks for.
+
+| Store | Package | Listing | Extension id |
+| --- | --- | --- | --- |
+| Chrome Web Store | `web-sip-phone-<version>.zip` | [Web SIP Phone](https://chromewebstore.google.com/detail/dkhaojcfjdcdpldokeokajkmambkbacp) | `dkhaojcfjdcdpldokeokajkmambkbacp` |
+| Microsoft Edge Add-ons | `web-sip-phone-<version>-edge.zip` | Not published yet; the link is added here when it is | Assigned at the first submission; added here then |
+
+Edge certification can take longer than the Web Store review, so the two stores may carry different
+versions for a while. A host page copes with that through `protocolVersion`: it checks that field,
+not `extensionVersion`, and so tolerates a version it does not know.
 
 ## Architecture
 
@@ -309,8 +340,8 @@ Web SIP Phone runs four cooperating pieces, all in `src/`:
   session (see *Page reload never ends a call* below). It never holds the SIP password, never runs SIP.js,
   never opens a WebSocket, and never touches the microphone directly — the level meter and the
   microphone test both run in the offscreen document.
-- **Options page** (`src/options`) — Account, Allow Sites, Advanced (microphone test, TURN), and
-  About.
+- **Options page** (`src/options`) — Account, Allow Sites, Advanced (microphone test, STUN and
+  TURN), and About.
 
 **Call states never render UI.** DIALING, RINGING, ACTIVE, HELD, and ENDED are internal-only: the
 content script is sent a single `busy` boolean, which tints the collapsed button, and nothing
@@ -350,7 +381,7 @@ remaining §22.2 items are covered elsewhere rather than in the integration suit
 
 - Item 13 (ICE failure) — unit-covered in `test/offscreen/call-session.test.ts`.
 - Item 14 (subsequent calls succeed after TURN is configured) — unit-covered in
-  `test/shared/config.test.ts` (TURN server-list assembly).
+  `test/shared/config.test.ts` (STUN/TURN server-list assembly).
 - Item 15 (multi-tab state synchronization) — unit-covered in
   `test/background/service-worker.test.ts`, including the status-panel payload (identity,
   registration expiry, backoff progress, microphone device/level, fault reason).

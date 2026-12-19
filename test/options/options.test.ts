@@ -13,6 +13,8 @@ const BODY = PAGE.slice(PAGE.indexOf("<body>") + "<body>".length, PAGE.indexOf("
 const SITES_KEY = "websipphone.allowSites";
 const ACCOUNT_KEY = "websipphone.account";
 const OVERRIDE_KEY = "websipphone.manualOverride";
+const STUN_KEY = "websipphone.stun";
+const TURN_KEY = "websipphone.turn";
 
 let fake: FakeChrome;
 
@@ -141,14 +143,14 @@ describe("options deep link ?site=", () => {
     expect($("site-status").textContent).toBe("Allowed.");
   });
 
-  it("saves nothing when Chrome refuses the permission", async () => {
+  it("saves nothing when the permission is refused", async () => {
     fake._grantPermissions = false;
     await load("/options.html?site=crm.example.com");
 
     $("site-allow-deeplink").click();
     await flush();
 
-    expect($("site-error").textContent).toBe("Chrome permission was not granted.");
+    expect($("site-error").textContent).toBe("Site permission was not granted.");
     expect(fake._localData[SITES_KEY]).toBeUndefined();
     expect(fake.removedTabs).toEqual([]);
   });
@@ -625,6 +627,121 @@ describe("accountSectionView", () => {
         displayState(OVERRIDDEN, { runtime: RuntimeState.RegistrationFailed, error: "REGISTRATION_FAILED" })
       ).warning
     ).toBe("A manual account is overriding the provisioned credential.");
+  });
+});
+
+describe("advanced — microphone test", () => {
+  it("says how to unblock the microphone without naming a browser", async () => {
+    vi.stubGlobal("navigator", {
+      mediaDevices: { getUserMedia: () => Promise.reject(new DOMException("denied", "NotAllowedError")) }
+    });
+    try {
+      await load("/options.html");
+      $("mic-test").click();
+      await flush();
+
+      expect($("mic-status").textContent).toBe(
+        "Microphone blocked. Allow it from the icon in the address bar or in your browser's microphone settings, then test again."
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("advanced — STUN and TURN", () => {
+  const STUN = "stun:stun.example.com:3478";
+  const TURN = { enabled: true, url: "turn:turn.example.com:3478", username: "tu", credential: "tc" };
+  const CHANGED = { target: "background", type: "config/changed" };
+
+  it("shows empty fields when nothing is configured", async () => {
+    await load("/options.html");
+
+    expect($<HTMLInputElement>("stun-url").value).toBe("");
+    expect($<HTMLInputElement>("turn-enabled").checked).toBe(false);
+    expect($<HTMLInputElement>("turn-url").value).toBe("");
+    expect($("stun-error").textContent).toBe("");
+  });
+
+  it("prefills the stored settings", async () => {
+    fake._localData[STUN_KEY] = STUN;
+    fake._localData[TURN_KEY] = TURN;
+    await load("/options.html");
+
+    expect($<HTMLInputElement>("stun-url").value).toBe(STUN);
+    expect($<HTMLInputElement>("turn-enabled").checked).toBe(true);
+    expect($<HTMLInputElement>("turn-url").value).toBe(TURN.url);
+    expect($<HTMLInputElement>("turn-username").value).toBe("tu");
+    expect($<HTMLInputElement>("turn-credential").value).toBe("tc");
+  });
+
+  it("saves both with one button and tells the worker", async () => {
+    await load("/options.html");
+
+    $<HTMLInputElement>("stun-url").value = `  ${STUN} `;
+    $<HTMLInputElement>("turn-enabled").checked = true;
+    $<HTMLInputElement>("turn-url").value = TURN.url;
+    $<HTMLInputElement>("turn-username").value = "tu";
+    $<HTMLInputElement>("turn-credential").value = "tc";
+    $("turn-save").click();
+    await flush();
+
+    expect(fake._localData[STUN_KEY]).toBe(STUN);
+    expect(fake._localData[TURN_KEY]).toEqual(TURN);
+    expect(fake.sentRuntimeMessages).toContainEqual(CHANGED);
+  });
+
+  it("refuses an invalid STUN URL and writes nothing, TURN included", async () => {
+    fake._localData[STUN_KEY] = STUN;
+    await load("/options.html");
+
+    $<HTMLInputElement>("stun-url").value = "stun://stun.example.com";
+    $<HTMLInputElement>("turn-url").value = TURN.url;
+    $("turn-save").click();
+    await flush();
+
+    expect($("stun-error").textContent).toBe(
+      "Enter stun:, a host and an optional port only — no //, path, query, or username"
+    );
+    expect(fake._localData[STUN_KEY]).toBe(STUN);
+    expect(fake._localData[TURN_KEY]).toBeUndefined();
+    expect(fake.sentRuntimeMessages).not.toContainEqual(CHANGED);
+
+    $<HTMLInputElement>("stun-url").value = "stun:other.example.com";
+    $("turn-save").click();
+    await flush();
+
+    expect($("stun-error").textContent).toBe("");
+    expect(fake._localData[STUN_KEY]).toBe("stun:other.example.com");
+  });
+
+  it("clears the STUN server when the field is emptied", async () => {
+    fake._localData[STUN_KEY] = STUN;
+    await load("/options.html");
+
+    $<HTMLInputElement>("stun-url").value = "";
+    $("turn-save").click();
+    await flush();
+
+    expect(fake._localData[STUN_KEY]).toBe("");
+    expect($("stun-error").textContent).toBe("");
+    expect(fake.sentRuntimeMessages).toContainEqual(CHANGED);
+  });
+
+  it("Sign Out clears the stored settings and the fields, so a later save cannot bring them back", async () => {
+    fake._localData[STUN_KEY] = STUN;
+    fake._localData[TURN_KEY] = TURN;
+    await load("/options.html");
+
+    $("acc-signout").click();
+    await flush();
+
+    expect(fake._localData[STUN_KEY]).toBe("");
+    expect(fake._localData[TURN_KEY]).toBeNull();
+    for (const id of ["stun-url", "turn-url", "turn-username", "turn-credential"]) {
+      expect($<HTMLInputElement>(id).value).toBe("");
+    }
+    expect($<HTMLInputElement>("turn-enabled").checked).toBe(false);
   });
 });
 

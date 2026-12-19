@@ -36,6 +36,8 @@ export type StoredDotPosition = DotPosition | LegacyDotPosition;
 export interface WebSipPhoneConfig {
   account: AccountConfig | null;
   allowSites: string[];
+  /** `stun:` / `stuns:` URL; empty means no STUN server is used. */
+  stunUrl: string;
   turn: TurnConfig | null;
   dotPosition: StoredDotPosition | null;
   /**
@@ -49,12 +51,11 @@ export interface WebSipPhoneConfig {
 export const DEFAULT_CONFIG: WebSipPhoneConfig = {
   account: null,
   allowSites: [],
+  stunUrl: "",
   turn: null,
   dotPosition: null,
   manualOverride: false
 };
-
-export const DEFAULT_STUN = "stun:stun.l.google.com:19302";
 
 export function isAccountComplete(a: AccountConfig | null): a is AccountConfig {
   return a !== null && a.domain.length > 0 && a.username.length > 0 && a.password.length > 0;
@@ -67,8 +68,11 @@ export function deriveEndpoints(a: AccountConfig): { sipUri: string; serverUrl: 
   };
 }
 
-export function iceServers(turn: TurnConfig | null): RTCIceServer[] {
-  const servers: RTCIceServer[] = [{ urls: DEFAULT_STUN }];
+export function iceServers(stunUrl: string, turn: TurnConfig | null): RTCIceServer[] {
+  const servers: RTCIceServer[] = [];
+  if (stunUrl) {
+    servers.push({ urls: stunUrl });
+  }
   if (turn && turn.enabled && turn.url) {
     servers.push({ urls: turn.url, username: turn.username, credential: turn.credential });
   }

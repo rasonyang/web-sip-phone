@@ -63,7 +63,7 @@ Do not pull in a large UI framework for this small UI, unless the current reposi
 Target browsers:
 
 * Chrome 116 or later
-* Desktop Chrome
+* Desktop Chrome, and desktop Microsoft Edge of the same Chromium version
 * Firefox, Safari, and mobile browsers are out of scope
 
 ## 3.2 Extension Component Breakdown
@@ -285,7 +285,7 @@ stay at the top level and are never hidden by it.
   applied. Options shows a one-line notice at save time that this establishes an override.
 * Clear override unsets `manualOverride`; the manual account stays stored and the provisioned
   credential is applied again.
-* Sign Out / Clear Account clears the manual account, TURN, `manualOverride`, **and** the held
+* Sign Out / Clear Account clears the manual account, STUN, TURN, `manualOverride`, **and** the held
   provisioned credential. The extension unregisters until a page provisions again. The provisioned
   credential lives in session storage, not in the manual account, so no config diff can reveal a
   sign-out: Options sends `config/changed` with `signOut: true`, and only that flag drops the
@@ -360,16 +360,11 @@ Page copy (verbatim):
 
 ## 5.3 Advanced
 
-Google's public STUN server is configured by default:
+No STUN or TURN server is configured by default, and the phone contacts none unless the user sets one.
 
-```text
-stun:stun.l.google.com:19302
-```
+The Advanced page provides optional STUN and TURN configuration, saved together by one button:
 
-Google is used only as the default STUN; no default TURN is provided.
-
-The Advanced page provides optional TURN configuration:
-
+* STUN URL (empty means no STUN server)
 * Enable TURN
 * TURN URL
 * TURN Username
@@ -378,11 +373,16 @@ The Advanced page provides optional TURN configuration:
 Examples:
 
 ```text
+stun:stun.example.com:3478
 turn:turn.example.com:3478
 turns:turn.example.com:5349
 ```
 
-Saving TURN settings affects subsequent calls only; it does not recover calls that have already failed.
+The STUN URL is `stun:` or `stuns:`, a host (name, IPv4 address or bracketed IPv6 address) and an
+optional port. An invalid one is refused with an error and nothing is saved, TURN included: a
+malformed ICE server URL makes `new RTCPeerConnection` throw, which would fail every call.
+
+Saving STUN/TURN settings affects subsequent calls only; it does not recover calls that have already failed.
 
 A lightweight media connectivity test may be provided, but do not build a complex diagnostics platform.
 
@@ -1286,7 +1286,7 @@ Configure TURN
 Clicking opens:
 
 ```text
-Options → Advanced → TURN
+Options → Advanced → STUN and TURN
 ```
 
 ## 16.4 Microphone Failure
@@ -1355,13 +1355,12 @@ Version 1 does not provide:
 
 # 18. STUN/TURN and ICE
 
-Default ICE server:
+The ICE server list is empty by default: no STUN and no TURN server. A configured STUN server comes
+first in the list, followed by the TURN server when it is enabled. See §5.3.
 
-```text
-stun:stun.l.google.com:19302
-```
-
-No TURN is configured by default.
+With an empty list the phone usually offers only private addresses, so the switch must accept them:
+FreeSWITCH needs `apply-candidate-acl` on the sofia profile (docs/FREESWITCH.md §1). An agent behind NAT
+then needs no STUN server, because the switch learns its public address from the connectivity checks.
 
 When ICE fails or no media path is available:
 
@@ -1400,8 +1399,8 @@ Requirements:
 * Do not log the SIP password.
 * Do not log the TURN credential.
 * Logs may contain the Call-ID, state, timestamps, and masked numbers.
-* Clearing the account also clears both the SIP and TURN credentials.
-* The Chrome Web Store package must not hard-code customer accounts, passwords, or server configuration.
+* Clearing the account also clears both the SIP and TURN credentials, and the STUN URL.
+* The store packages (Chrome Web Store and Microsoft Edge Add-ons) must not hard-code customer accounts, passwords, or server configuration.
 * Provisioned credentials carry `a1Hash = md5(account:realm:password)`, never a plaintext password; they live in `chrome.storage.session` only and are never written to `chrome.storage.local`, the DOM, diagnostics, or any page-facing message.
 * `manualOverride` is a boolean in `chrome.storage.local`; it is set only by an explicit save while provisioned, and cleared by Clear override / Sign Out.
 
@@ -1526,6 +1525,14 @@ Cover at least:
 * The last tab closed
 * Multiple Chrome windows scenario
 
+### STUN and TURN
+
+* ICE server list: nothing configured, STUN only, TURN only, both, TURN disabled, TURN enabled but empty
+* An empty list reaches `RTCPeerConnection` as it is; SIP.js does not add its own default server
+* STUN URL validation; a refused save writes nothing
+* A STUN change restarts the runtime, deferred until a call in progress ends
+* No file under `src/` or `static/` names a Google service
+
 ### Multiple calls
 
 * A second INVITE arrives while a session exists
@@ -1638,7 +1645,8 @@ Verify in a real FreeSWITCH environment:
 * BroadSoft `Event: hold`
 * CANCEL
 * BYE
-* Google STUN
+* Default config, no STUN server
+* Configured STUN server
 * Custom TURN
 * Multiple tabs
 * Closing the last Allow Site during a call
@@ -1681,7 +1689,7 @@ All of the following must be satisfied:
 28. Passwords and authentication headers never appear in logs.
 29. The Extension does not request `<all_urls>`.
 30. The Extension does not remotely load executable code.
-31. It can be packaged as a publicly published Chrome Web Store build.
+31. It can be packaged as a publicly published build for the Chrome Web Store and for Microsoft Edge Add-ons.
 32. All automated tests pass.
 
 ---
@@ -1701,15 +1709,15 @@ On completion, deliver:
 9. Unit and integration tests.
 10. A README.
 11. FreeSWITCH integration notes.
-12. Chrome Web Store packaging instructions.
+12. Packaging instructions for the Chrome Web Store and Microsoft Edge Add-ons.
 13. A statement of known limitations.
 14. A loadable unpacked Extension build directory.
-15. A command that generates the store-submittable zip package.
+15. A command that generates one store-submittable zip package per store; the Edge one has no `key` in its manifest.
 
 The README must contain at least:
 
 * Install and build commands
-* Steps to load an unpacked Extension in Chrome
+* Steps to load an unpacked Extension in Chrome and in Edge
 * FreeSWITCH WSS/WebRTC prerequisites
 * SIP account configuration
 * Allow Site configuration

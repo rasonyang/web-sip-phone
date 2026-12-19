@@ -52,10 +52,10 @@ export const realUaFactory: UaFactory = {
         // which is the common case. Since the answer SDP is only sent once this wait ends,
         // that default put ~5s of ringback between "answer" and the call going active.
         // 1000ms suits the LAN-first deployments this targets: host candidates are immediate
-        // and STUN-derived srflx candidates typically arrive well inside it. The cost is real
-        // but bounded: SIP signaling here is non-trickle, so any candidate gathered after the
-        // cap never reaches the peer. Deployments that depend on TURN relay candidates across
-        // heavy NAT may need this raised.
+        // and, when a STUN server is configured (none is by default), its srflx candidates
+        // typically arrive well inside it. The cost is real but bounded: SIP signaling here is
+        // non-trickle, so any candidate gathered after the cap never reaches the peer.
+        // Deployments that depend on TURN relay candidates across heavy NAT may need this raised.
         iceGatheringTimeout: 1000
       },
       logBuiltinEnabled: false,

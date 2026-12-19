@@ -69,9 +69,21 @@ loopback, so use that address, not `127.0.0.1`.
 
 ### Common to both paths
 
-- **ICE candidate ACL**: add `<param name="apply-candidate-acl" value="..."/>` (or the
-  equivalent NAT/ACL configuration) in the relevant `sofia` profile so ICE candidates from the
-  browser's network are accepted.
+- **ICE candidate ACL (required)**: add this to the `sofia` profile the phone registers against,
+  then restart the profile:
+
+  ```xml
+  <param name="apply-candidate-acl" value="any_v4.auto"/>
+  ```
+
+  Without any `apply-candidate-acl`, FreeSWITCH falls back to `wan.auto`, which refuses private
+  addresses. With no STUN server set, a private address is usually all the phone can offer, so
+  FreeSWITCH hangs up with `INCOMPATIBLE_DESTINATION` right after the phone answers, even when both
+  are on the same LAN; its debug log says `NO candidate ACL defined, Defaulting to wan.auto` and
+  `no suitable candidates found`. With the parameter, an agent behind NAT needs no STUN server
+  either: FreeSWITCH learns the agent's public address from the connectivity checks. Measured on
+  FreeSWITCH 1.11.5 on 2026-12-19, on a LAN and behind NAT (masquerade, with and without port
+  randomisation).
 - **Codecs**: ensure `opus` and `PCMU` are enabled in the profile's codec preferences — Web SIP Phone's
   WebRTC leg offers Opus by default and falls back to PCMU for PSTN-bridged legs.
 - **NOTIFY support**: the profile must allow in-dialog `NOTIFY` with `Event: talk` and
@@ -161,7 +173,8 @@ instance and an unpacked build of `dist/`.
 | 7 | BroadSoft `Event: hold` | `uuid_phone_event <uuid> hold` while ACTIVE; confirm HELD, then `talk` to resume | |
 | 8 | CANCEL | Send CANCEL before answer on a RINGING call; confirm the ringtone stops immediately and the call ends with no UI | **PASS** (2026-09-10) — `uuid_kill <uuid>` while ringing: FreeSWITCH sent CANCEL, diag `session terminated in RINGING {mappedEvent:CANCEL}` at +17186 ms, ringtone `paused=true` at +17204 ms (18 ms later). `show channels` back to 0. |
 | 9 | BYE | Send BYE from FreeSWITCH while ACTIVE and while HELD; confirm call ends cleanly in both states | |
-| 10 | Google STUN | Default config (no TURN); confirm ICE/media succeeds on a normal (non-symmetric-NAT) network | |
+| 10 | No STUN server | Default config (no STUN, no TURN) and `apply-candidate-acl` set on the profile (§1); confirm ICE succeeds and audio flows both directions with the agent on the same network as FreeSWITCH, and again behind NAT | |
+| 10a | Configured STUN server | Set a STUN URL under Advanced; confirm the SDP the phone sends carries a `typ srflx` candidate (the agent's public address must differ from its local one) and a call succeeds | |
 | 11 | Custom TURN | Configure TURN under Advanced, restart the runtime (close/reopen the last Allow Site tab or Retry), confirm a call succeeds through TURN | |
 | 12 | Multiple tabs | Open 2+ Allow Site tabs; confirm only one REGISTER and that all tabs show identical, synchronized state during a call | |
 | 13 | Closing the last Allow Site | Close the last Allow Site tab during an active call; confirm no leave prompt appears, the call stays up with audio (no BYE in the FreeSWITCH logs), and unregister/WebSocket close only happen once the call ends | |

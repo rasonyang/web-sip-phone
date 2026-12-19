@@ -1,9 +1,10 @@
 import { clearAccount, loadConfig, saveConfig } from "../background/config-store.js";
-import type { AccountConfig } from "../shared/config.js";
+import type { AccountConfig, WebSipPhoneConfig } from "../shared/config.js";
 import { isMsg, type Msg, type TabState } from "../shared/messages.js";
 import { EMPTY_DETAILS, IDLE_LINK, RuntimeState, type DisplayState, type RegistrationFailure } from "../shared/state.js";
 import { allowSiteInputError, normalizeHostname, originPatterns } from "../shared/allow-sites.js";
 import { parseServerAddress, serverWarningText } from "../shared/server-address.js";
+import { parseStunUrl } from "../shared/stun-url.js";
 import { MIC_CONSTRAINTS } from "../offscreen/media.js";
 
 declare const __SIPJS_REF__: string;
@@ -452,9 +453,10 @@ function wireAccount(): void {
 
   $("acc-signout").addEventListener("click", () => {
     void (async () => {
-      await clearAccount();
+      const cleared = await clearAccount();
       storedAccount = null;
       fillManualForm();
+      fillIceServers(cleared);
       setAccountStatus("Account and credentials cleared.");
       notifyConfigChanged(true);
     })();
@@ -526,7 +528,7 @@ async function renderSites(): Promise<void> {
 async function addSite(host: string): Promise<boolean> {
   const granted = await chrome.permissions.request({ origins: originPatterns(host) });
   if (!granted) {
-    $("site-error").textContent = "Chrome permission was not granted.";
+    $("site-error").textContent = "Site permission was not granted.";
     return false;
   }
   try {
@@ -663,17 +665,23 @@ function wireAdvanced(): void {
         notifyConfigChanged(); // runtime may now pass its mic gate
       } catch {
         $("mic-status").textContent =
-          "Microphone blocked. Click the mic icon in the address bar or check chrome://settings/content/microphone, then test again.";
+          "Microphone blocked. Allow it from the icon in the address bar or in your browser's microphone settings, then test again.";
       }
     })();
   });
 
-  // ---- advanced: TURN ----
+  // ---- advanced: STUN and TURN ----
   setupPasswordToggle("turn-credential", "turn-cred-toggle");
 
   $("turn-save").addEventListener("click", () => {
     void (async () => {
+      const stun = parseStunUrl($<HTMLInputElement>("stun-url").value);
+      $("stun-error").textContent = stun.ok ? "" : stun.error;
+      if (!stun.ok) {
+        return;
+      }
       await saveConfig({
+        stunUrl: stun.stunUrl,
         turn: {
           enabled: $<HTMLInputElement>("turn-enabled").checked,
           url: $<HTMLInputElement>("turn-url").value.trim(),
@@ -686,14 +694,13 @@ function wireAdvanced(): void {
   });
 }
 
-async function initTurn(): Promise<void> {
-  const cfg = await loadConfig();
-  if (cfg.turn) {
-    $<HTMLInputElement>("turn-enabled").checked = cfg.turn.enabled;
-    $<HTMLInputElement>("turn-url").value = cfg.turn.url;
-    $<HTMLInputElement>("turn-username").value = cfg.turn.username;
-    $<HTMLInputElement>("turn-credential").value = cfg.turn.credential;
-  }
+function fillIceServers(cfg: WebSipPhoneConfig): void {
+  $<HTMLInputElement>("stun-url").value = cfg.stunUrl;
+  $("stun-error").textContent = "";
+  $<HTMLInputElement>("turn-enabled").checked = cfg.turn?.enabled ?? false;
+  $<HTMLInputElement>("turn-url").value = cfg.turn?.url ?? "";
+  $<HTMLInputElement>("turn-username").value = cfg.turn?.username ?? "";
+  $<HTMLInputElement>("turn-credential").value = cfg.turn?.credential ?? "";
 }
 
 function isTabState(value: unknown): value is TabState {
@@ -727,8 +734,8 @@ export async function initOptions(): Promise<void> {
     .catch(() => undefined);
 
   await initAccount();
-  await initTurn();
   const cfg = await loadConfig();
+  fillIceServers(cfg);
   await renderSites();
 
   // The deep link is resolved against the config that was just read, so the Allow button carries a

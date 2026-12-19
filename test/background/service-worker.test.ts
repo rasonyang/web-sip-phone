@@ -15,6 +15,7 @@ function seedConfig(config: Record<string, unknown>) {
   const merged = {
     account: null,
     allowSites: [],
+    stunUrl: "",
     turn: null,
     dotPosition: null,
     manualOverride: false,
@@ -22,6 +23,7 @@ function seedConfig(config: Record<string, unknown>) {
   } as Record<string, unknown>;
   fake._localData["websipphone.account"] = merged.account;
   fake._localData["websipphone.allowSites"] = merged.allowSites;
+  fake._localData["websipphone.stun"] = merged.stunUrl;
   fake._localData["websipphone.turn"] = merged.turn;
   fake._localData["websipphone.dotPosition"] = merged.dotPosition;
   fake._localData["websipphone.manualOverride"] = merged.manualOverride;
@@ -174,6 +176,82 @@ describe("account change while running", () => {
       config: { password: string };
     };
     expect(start.config.password).toBe("new-pw");
+  });
+});
+
+describe("ICE servers", () => {
+  const STUN = "stun:stun.example.com:3478";
+  const runtimeTypes = () =>
+    fake.sentRuntimeMessages.map((m) => (m as { type?: string }).type).filter((t) => t?.startsWith("runtime/"));
+  const lastIceServers = () =>
+    (
+      fake.sentRuntimeMessages.filter((m) => (m as { type?: string }).type === "runtime/start").at(-1) as
+        | { config: { iceServers: unknown } }
+        | undefined
+    )?.config.iceServers;
+
+  async function bootAndStart(config: Record<string, unknown> = {}) {
+    await boot({ account: ACCOUNT, allowSites: ["crm.example.com"], ...config });
+    fake._openTab(1, "https://crm.example.com/");
+    await vi.waitFor(() => expect(lastIceServers()).toBeDefined());
+  }
+  function saveStun(stunUrl: string) {
+    seedConfig({ account: ACCOUNT, allowSites: ["crm.example.com"], stunUrl });
+    fake.runtime.onMessage.fire({ target: "background", type: "config/changed" }, {}, () => {});
+  }
+
+  it("starts the runtime with no ICE server by default", async () => {
+    await bootAndStart();
+    expect(lastIceServers()).toEqual([]);
+  });
+
+  it("starts the runtime with the STUN server when one is set", async () => {
+    await bootAndStart({ stunUrl: STUN });
+    expect(lastIceServers()).toEqual([{ urls: STUN }]);
+  });
+
+  it("gives a provisioned credential the same ICE servers", async () => {
+    await boot({ allowSites: ["crm.example.com"], stunUrl: STUN });
+    fake._openTab(1, "https://crm.example.com/");
+    const credential = {
+      sipDomain: "voice.example.com",
+      wssUrl: "wss://voice.example.com:7443/ws",
+      account: "2001",
+      a1Hash: "0123456789abcdef0123456789abcdef",
+      expiresAt: Date.now() + 3_600_000
+    };
+    fake.runtime.onMessage.fire(
+      { target: "background", type: "page/provision", credential },
+      { tab: { id: 1, url: "https://crm.example.com/" }, frameId: 0 },
+      () => {}
+    );
+    await vi.waitFor(() => expect(lastIceServers()).toEqual([{ urls: STUN }]));
+  });
+
+  it("restarts the runtime when the STUN server is set, and again when it is cleared", async () => {
+    await bootAndStart();
+    fake.sentRuntimeMessages.length = 0;
+    saveStun(STUN);
+    await vi.waitFor(() => expect(runtimeTypes()).toEqual(["runtime/stop", "runtime/start"]));
+    expect(lastIceServers()).toEqual([{ urls: STUN }]);
+
+    fake.sentRuntimeMessages.length = 0;
+    saveStun("");
+    await vi.waitFor(() => expect(runtimeTypes()).toEqual(["runtime/stop", "runtime/start"]));
+    expect(lastIceServers()).toEqual([]);
+  });
+
+  it("defers a STUN change during a call until the call ends", async () => {
+    await bootAndStart();
+    fake.runtime.onMessage.fire(offscreenStatus({ callInProgress: true }), {}, () => {});
+    await new Promise((r) => setTimeout(r, 10));
+    fake.sentRuntimeMessages.length = 0;
+    saveStun(STUN);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(runtimeTypes()).toEqual([]); // live call untouched
+    fake.runtime.onMessage.fire(offscreenStatus({ callInProgress: false }), {}, () => {});
+    await vi.waitFor(() => expect(runtimeTypes()).toEqual(["runtime/stop", "runtime/start"]));
+    expect(lastIceServers()).toEqual([{ urls: STUN }]);
   });
 });
 
