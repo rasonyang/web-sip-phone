@@ -57,6 +57,8 @@ export function isHelloDeclined(reply: unknown): reply is { declined: true } {
 export type Msg =
   | { target: "offscreen"; type: "runtime/start"; config: RuntimeConfig }
   | { target: "offscreen"; type: "runtime/stop" }
+  // Answered with the current OffscreenStatus: how a restarted worker learns what is running.
+  | { target: "offscreen"; type: "runtime/getStatus" }
   | { target: "offscreen"; type: "runtime/retry" }
   | { target: "offscreen"; type: "runtime/testMic" }
   // A permission read (never a capture) that backstops a missed PermissionStatus `change`.

@@ -74,6 +74,9 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
           sendResponse(false);
         });
       return true;
+    case "runtime/getStatus":
+      sendResponse(runtime.status());
+      return false;
     case "runtime/retry":
       runtime.retry();
       sendResponse(true);

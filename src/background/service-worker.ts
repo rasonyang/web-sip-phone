@@ -309,6 +309,39 @@ async function broadcast(): Promise<void> {
   }
 }
 
+function recordStatus(status: OffscreenStatus): void {
+  offscreenStatus = status;
+  // A new measurement, "ok" or "blocked", always wins at once; "unknown" never overwrites.
+  if (status.link.microphone !== "unknown") {
+    lastMeasuredMic = status.link.microphone;
+  }
+}
+
+/**
+ * The offscreen document outlives the worker. A worker that finds one it did not start asks it
+ * what is running and takes it over, whatever its phase: a document that exists is one to tear
+ * down when nobody needs it. Its config stays unknown (`runtimeConfigKey` null).
+ *
+ * Returns false when the document gave no answer, so a call may be in progress for all this worker
+ * knows. Nothing is adopted then: the next evaluation asks again, and any status the document
+ * reports settles it.
+ */
+async function adoptRuntime(): Promise<boolean> {
+  if (runtimeStarted || !(await hasOffscreen())) {
+    return true;
+  }
+  if (offscreenStatus === null) {
+    const msg: Msg = { target: "offscreen", type: "runtime/getStatus" };
+    const reply = (await chrome.runtime.sendMessage(msg).catch(() => undefined)) as OffscreenStatus | undefined;
+    // A report that arrived during the wait is at least as good as the reply.
+    if (reply && offscreenStatus === null) {
+      recordStatus(reply);
+    }
+  }
+  runtimeStarted = offscreenStatus !== null;
+  return runtimeStarted;
+}
+
 /**
  * Start/stop the offscreen SIP runtime to match config + tab reality. Serialized to avoid races.
  *
@@ -327,6 +360,8 @@ function evaluate(): Promise<void> {
       if (provisioned && provisioned.expiresAt <= Date.now()) {
         await dropProvisioned();
       }
+      // Before anything below asks callActive(): a restarted worker would read a live call as none.
+      const callKnown = await adoptRuntime();
       // A provisioned credential belongs to the host page that pushed it. With no Allow Site
       // tab left open at all — not merely none on the provisioning site — there is nobody left
       // to own it, so it is dropped. That happens at the same moment the runtime teardown below
@@ -338,7 +373,7 @@ function evaluate(): Promise<void> {
       // runtime. (While deferred, the credential is still held, and displayState() says so.)
       // Removing the provisioning site from Allow Sites revokes the credential immediately —
       // that is not about tab ownership and is handled in the `config/changed` case.
-      if (tracker.count() === 0 && !callActive() && provisioned) {
+      if (tracker.count() === 0 && callKnown && !callActive() && provisioned) {
         await dropProvisioned();
       }
       // Same reasoning as the expiry check above: the grace window's deadline is enforced here
@@ -352,17 +387,26 @@ function evaluate(): Promise<void> {
         if (!runtimeStarted) {
           await ensureOffscreen();
           await chrome.runtime.sendMessage(startMsg).catch(() => {});
-          runtimeStarted = true;
-          runtimeConfigKey = key;
-          runtimeIdentity = identityOf(runtimeConfig);
+          // With no answer from an existing document, a call may have made it ignore this config:
+          // leave it unadopted, so that it is sent again once the document has reported.
+          if (callKnown) {
+            runtimeStarted = true;
+            runtimeConfigKey = key;
+            runtimeIdentity = identityOf(runtimeConfig);
+          }
           micMeterOn = false; // a fresh runtime starts with metering off
         } else if (key !== runtimeConfigKey && !callActive()) {
           // Account/TURN changed while the runtime is up. SipRuntime.start() is a no-op
           // while running, so an explicit stop must precede the restart. Deferred while a
           // call is in progress (a settings edit must not drop a live call); the
           // offscreen/status handler re-evaluates once the call ends.
-          const stopMsg: Msg = { target: "offscreen", type: "runtime/stop" };
-          await chrome.runtime.sendMessage(stopMsg).catch(() => {});
+          //
+          // An adopted runtime (no key) gets the start alone: it compares the config with its own
+          // and restarts only on a difference, so a worker restart never re-registers the phone.
+          if (runtimeConfigKey !== null) {
+            const stopMsg: Msg = { target: "offscreen", type: "runtime/stop" };
+            await chrome.runtime.sendMessage(stopMsg).catch(() => {});
+          }
           await chrome.runtime.sendMessage(startMsg).catch(() => {});
           runtimeConfigKey = key;
           runtimeIdentity = identityOf(runtimeConfig);
@@ -655,11 +699,7 @@ function recheckMicIfRunning(): void {
 async function handleMessage(msg: Msg, sender: chrome.runtime.MessageSender, sendResponse: (r?: unknown) => void): Promise<void> {
   switch (msg.type) {
     case "offscreen/status":
-      offscreenStatus = msg.status;
-      // A new measurement, "ok" or "blocked", always wins at once; "unknown" never overwrites.
-      if (msg.status.link.microphone !== "unknown") {
-        lastMeasuredMic = msg.status.link.microphone;
-      }
+      recordStatus(msg.status);
       if (msg.status.phase === "stopped" && !msg.status.errors.includes("MICROPHONE_BLOCKED")) {
         // The runtime stops itself when the microphone gate fails at start (design §6.1) and
         // the worker would otherwise keep believing it is running. Once that blocker clears —

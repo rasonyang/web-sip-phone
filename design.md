@@ -523,6 +523,14 @@ Consequences that are deliberate:
   event at all) — leaves the call up. Teardown is deferred, not cancelled: every call-state change
   broadcasts a status, and that broadcast re-evaluates the rule, so the runtime is destroyed as
   soon as the call ends.
+* The rule also holds across a Service Worker restart. The worker is killed when idle while the
+  Offscreen Document lives on, so a new worker that finds a document first asks it for its status
+  (`runtime/getStatus`) and applies the rule to the answer. If there is no answer, a call may be in
+  progress: nothing is stopped and no credential is dropped, and the worker asks again at its next
+  evaluation; any status the document reports (a call ending, a registration refresh) settles it
+  too. No timer is involved, and a document is never created only to ask. The config the runtime
+  was started with stays unknown to the new worker, so it sends `runtime/start` again, after any
+  call in progress, and the runtime restarts itself only if the config differs.
 * A provisioned credential follows the same clock: it is dropped when no Allow Site tab is open
   **and** no call is in progress, not the instant the last tab closes. A tab that reopens before
   hang-up therefore keeps the credential and the runtime, and the phone is not recycled at the

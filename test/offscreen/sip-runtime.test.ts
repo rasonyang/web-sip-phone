@@ -455,6 +455,15 @@ describe("registration failure is never terminal", () => {
 });
 
 describe("service worker restart resync", () => {
+  it("status() answers with what was last reported, without reporting", async () => {
+    const rt = makeRuntime();
+    await rt.start(CONFIG);
+    const reports = statuses.length;
+    expect(rt.status()).toEqual(last());
+    expect(rt.status().phase).toBe("ready");
+    expect(statuses.length).toBe(reports);
+  });
+
   it("a redundant start() while running replays the current status instead of staying silent", async () => {
     // MV3 kills the SW after ~30s idle; on restart it re-sends runtime/start and needs the
     // status replayed, otherwise it renders "Connecting…" forever over a healthy runtime.

@@ -234,6 +234,198 @@ describe("page reload does not own the call", () => {
   });
 });
 
+// An MV3 worker is killed when idle while the offscreen document, and the runtime in it, live on.
+describe("a restarted worker and the runtime that outlived the last one", () => {
+  const SITE = "crm.example.com";
+  const CONFIG = { account: ACCOUNT, allowSites: [SITE] };
+  const CREDENTIAL = {
+    sipDomain: "voice.example.com",
+    wssUrl: "wss://voice.example.com:7443/ws",
+    account: "2001",
+    a1Hash: "0123456789abcdef0123456789abcdef",
+    expiresAt: Date.now() + 3_600_000,
+    origin: `https://${SITE}`,
+    receivedAt: Date.now()
+  };
+  /** What the worker told the runtime to do, its status questions left out. */
+  const commands = () =>
+    fake.sentRuntimeMessages
+      .map((m) => (m as { type?: string }).type)
+      .filter((t) => t?.startsWith("runtime/") && t !== "runtime/getStatus");
+  const lastStart = () =>
+    fake.sentRuntimeMessages.filter((m) => (m as { type?: string }).type === "runtime/start").at(-1) as {
+      config: Record<string, unknown>;
+    };
+  const credentialHeld = () => fake._sessionData["websipphone.provisioned"] !== undefined;
+  const rest = () => new Promise((r) => setTimeout(r, 20));
+
+  /** The document is open with a runtime in it, and answers status questions with `status`. */
+  function survivor(status: Record<string, unknown> | null) {
+    fake._offscreenOpen = true;
+    fake._offscreenStatus = status === null ? undefined : offscreenStatus(status).status;
+  }
+  function report(status: Record<string, unknown>) {
+    survivor(status);
+    fake.runtime.onMessage.fire(offscreenStatus(status), {}, () => {});
+  }
+  function tab(id: number) {
+    fake._tabs.push({ id, url: `https://${SITE}/` });
+  }
+
+  it("tears the idle runtime down when the last tab closed", async () => {
+    survivor({ callInProgress: false });
+    await boot(CONFIG);
+    await vi.waitFor(() => expect(fake._offscreenOpen).toBe(false));
+    expect(commands()).toEqual(["runtime/stop"]);
+  });
+
+  it("tears it down when the tab closes just after the worker woke", async () => {
+    survivor({ callInProgress: false });
+    tab(1);
+    await boot(CONFIG);
+    fake._closeTab(1);
+    await vi.waitFor(() => expect(fake._offscreenOpen).toBe(false));
+    expect(commands()).toEqual(["runtime/start", "runtime/stop"]);
+  });
+
+  it("tears down a runtime that is still starting, and so reports itself stopped", async () => {
+    survivor({ phase: "stopped" });
+    await boot(CONFIG);
+    await vi.waitFor(() => expect(fake._offscreenOpen).toBe(false));
+    expect(commands()).toEqual(["runtime/stop"]);
+  });
+
+  it("leaves a live call and its provisioned credential alone, then tears down at hang-up", async () => {
+    fake._sessionData["websipphone.provisioned"] = CREDENTIAL;
+    survivor({ callInProgress: true });
+    await boot({ account: null, allowSites: [SITE] });
+    await rest();
+    expect(commands()).toEqual([]);
+    expect(fake._offscreenOpen).toBe(true);
+    expect(credentialHeld()).toBe(true);
+
+    report({ callInProgress: false });
+    await vi.waitFor(() => expect(fake._offscreenOpen).toBe(false));
+    expect(commands()).toEqual(["runtime/stop"]);
+    expect(credentialHeld()).toBe(false);
+  });
+
+  it("tears down when the end of the call is what woke the worker", async () => {
+    survivor({ callInProgress: false });
+    seedConfig(CONFIG);
+    const mod = await import("../../src/background/service-worker.js");
+    report({ callInProgress: false });
+    await mod.initServiceWorker();
+    await vi.waitFor(() => expect(fake._offscreenOpen).toBe(false));
+    expect(commands()).toEqual(["runtime/stop"]);
+  });
+
+  it("with a tab open, sends the start again once and never a stop", async () => {
+    survivor({ callInProgress: false });
+    tab(1);
+    await boot(CONFIG);
+    report({ callInProgress: false }); // the running runtime replays its status
+    await rest();
+    expect(commands()).toEqual(["runtime/start"]);
+    expect(fake._offscreenOpen).toBe(true);
+  });
+
+  it("keeps the runtime when one tab closed and another opened during a call", async () => {
+    fake._sessionData["websipphone.provisioned"] = CREDENTIAL;
+    survivor({ callInProgress: true });
+    await boot({ account: null, allowSites: [SITE] });
+    fake._openTab(2, `https://${SITE}/`);
+    await rest();
+    report({ callInProgress: false });
+    await rest();
+    expect(commands()).toEqual(["runtime/start"]);
+    expect(lastStart().config.a1Hash).toBe(CREDENTIAL.a1Hash);
+    expect(fake._offscreenOpen).toBe(true);
+    expect(credentialHeld()).toBe(true);
+  });
+
+  it("applies a config changed during a call after hang-up", async () => {
+    survivor({ callInProgress: true });
+    tab(1);
+    await boot(CONFIG);
+    seedConfig({ ...CONFIG, account: { ...ACCOUNT, password: "new-pw" } });
+    fake.runtime.onMessage.fire({ target: "background", type: "config/changed" }, {}, () => {});
+    await rest();
+    expect(commands()).toEqual([]);
+
+    // The runtime compares this config with the one it runs, and restarts itself.
+    report({ callInProgress: false });
+    await vi.waitFor(() => expect(commands()).toEqual(["runtime/start"]));
+    expect(lastStart().config.password).toBe("new-pw");
+  });
+
+  it("meters the microphone for a panel opened during a call", async () => {
+    survivor({ callInProgress: true });
+    tab(1);
+    await boot(CONFIG);
+    fake.runtime.onMessage.fire({ target: "background", type: "ui/panelState", open: true }, { tab: { id: 1 } }, () => {});
+    await vi.waitFor(() => expect(commands()).toEqual(["runtime/micMeter"]));
+  });
+
+  it("does not create a document only to ask", async () => {
+    await boot(CONFIG);
+    await rest();
+    expect(fake._offscreenOpen).toBe(false);
+    expect(fake.sentRuntimeMessages.map((m) => (m as { type?: string }).type)).not.toContain("runtime/getStatus");
+  });
+
+  describe("when the document does not answer", () => {
+    it("stops nothing and keeps the credential until a report says there is no call", async () => {
+      fake._sessionData["websipphone.provisioned"] = CREDENTIAL;
+      survivor(null);
+      await boot({ account: null, allowSites: [SITE] });
+      await rest();
+      expect(commands()).toEqual([]);
+      expect(credentialHeld()).toBe(true);
+
+      report({ callInProgress: true });
+      await rest();
+      expect(commands()).toEqual([]);
+      expect(credentialHeld()).toBe(true);
+
+      report({ callInProgress: false });
+      await vi.waitFor(() => expect(fake._offscreenOpen).toBe(false));
+      expect(commands()).toEqual(["runtime/stop"]);
+      expect(credentialHeld()).toBe(false);
+    });
+
+    it("asks again at the next evaluation", async () => {
+      survivor(null);
+      await boot(CONFIG);
+      await rest();
+      expect(fake._offscreenOpen).toBe(true);
+
+      survivor({ callInProgress: false });
+      fake.runtime.onMessage.fire({ target: "background", type: "config/changed" }, {}, () => {});
+      await vi.waitFor(() => expect(fake._offscreenOpen).toBe(false));
+    });
+
+    it("with a tab open, sends the start, and again after a call that may have ignored it", async () => {
+      survivor(null);
+      tab(1);
+      await boot(CONFIG);
+      expect(commands()).toContain("runtime/start");
+      expect(commands()).not.toContain("runtime/stop");
+      fake.sentRuntimeMessages.length = 0;
+
+      report({ callInProgress: true });
+      await rest();
+      expect(commands()).toEqual([]);
+
+      report({ callInProgress: false });
+      await rest();
+      report({ callInProgress: false });
+      await rest();
+      expect(commands()).toEqual(["runtime/start"]);
+    });
+  });
+});
+
 describe("broadcast", () => {
   it("sends per-tab state to every Allow Site tab", async () => {
     await boot({ account: ACCOUNT, allowSites: ["crm.example.com"] });
