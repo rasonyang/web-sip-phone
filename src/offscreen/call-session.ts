@@ -20,7 +20,10 @@ export interface NotificationLike {
 export interface InvitationLike {
   request: unknown;
   state: string;
-  delegate?: { onNotify?: (n: NotificationLike) => void };
+  delegate?: {
+    onNotify?: (n: NotificationLike) => void;
+    onRefer?: (r: { reject(opts: { statusCode: number }): Promise<void> }) => void;
+  };
   stateChange: { addListener(cb: (s: string) => void): void };
   sessionDescriptionHandler?: { peerConnection?: RTCPeerConnection };
   accept(opts?: unknown): Promise<void>;
@@ -161,7 +164,15 @@ export class CallSessionManager {
     this.mediaWired = false;
     this.reinviting = false;
     this.waitingEvent = null;
-    invitation.delegate = { onNotify: (n) => void this.handleNotify(n) };
+    invitation.delegate = {
+      onNotify: (n) => void this.handleNotify(n),
+      // Without this SIP.js follows a REFER with a call of its own, which the phone cannot see or
+      // end (design.md §12). The target stays out of the log: it can be a phone number.
+      onRefer: (r) => {
+        diag("call", "REFER refused with 603");
+        void r.reject({ statusCode: 603 });
+      }
+    };
     invitation.stateChange.addListener((s) => this.handleSessionState(invitation, s));
     this.apply(auto ? "INVITE_AUTO" : "INVITE_NORMAL");
 

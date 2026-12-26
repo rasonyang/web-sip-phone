@@ -968,6 +968,9 @@ only to hold the ended call on screen for a moment, so an INVITE arriving inside
 RESET immediately and is accepted. Nothing about answering an INVITE may depend on a background
 timer having fired — see §13.3.
 
+The phone places no calls of its own, so every REFER in a call is refused with `603 Decline`,
+whatever it asks for and whatever state the call is in. The refusal changes nothing in the call.
+
 ---
 
 # 13. State Model
