@@ -48,7 +48,8 @@ async function activeCall() {
   const answer = async (invite: string, code = 200, reason = "OK") => {
     const at = sent().length;
     const body = code === 200 ? { body: invite.split("\r\n\r\n")[1] } : {};
-    h.transport().deliver(replyTo(invite, code, reason, { toTag: dialog.serverTag, ...body }));
+    const contact = code === 302 ? { contact: "<sip:elsewhere@mock.invalid;transport=wss>" } : {};
+    h.transport().deliver(replyTo(invite, code, reason, { toTag: dialog.serverTag, ...body, ...contact }));
     await h.sentRequest("ACK", at);
     await settle();
   };
@@ -84,6 +85,23 @@ describe("talk and hold around a pending re-INVITE", () => {
     const c = await activeCall();
     await c.answer(await c.pending(await c.event("hold")));
     await c.answer(await c.pending(await c.event("talk")), 491, "Request Pending");
+    expect(c.reInvites(await c.event("talk"))).toEqual(["sendrecv"]);
+  });
+
+  // This and the next one prove the SIP.js release (rasonyang/SIP.js#6): they pass with it alone.
+  it("D: hold again, and resume, after the first hold was redirected with 302", async () => {
+    const c = await activeCall();
+    await c.answer(await c.pending(await c.event("hold")), 302, "Moved Temporarily");
+    const at = await c.event("hold");
+    expect(c.reInvites(at)).toEqual(["sendonly"]);
+    await c.answer(await c.pending(at));
+    expect(c.reInvites(await c.event("talk"))).toEqual(["sendrecv"]);
+  });
+
+  it("E: resume again after the first one was redirected with 302", async () => {
+    const c = await activeCall();
+    await c.answer(await c.pending(await c.event("hold")));
+    await c.answer(await c.pending(await c.event("talk")), 302, "Moved Temporarily");
     expect(c.reInvites(await c.event("talk"))).toEqual(["sendrecv"]);
   });
 });

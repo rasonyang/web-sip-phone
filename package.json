@@ -13,7 +13,7 @@
     "package": "npm run build && node scripts/package.mjs"
   },
   "dependencies": {
-    "sip.js": "https://github.com/rasonyang/SIP.js/releases/download/v0.22.0/sip.js-0.22.0.tgz"
+    "sip.js": "https://github.com/rasonyang/SIP.js/releases/download/v1.0.0/sip.js-1.0.0.tgz"
   },
   "devDependencies": {
     "@resvg/resvg-js": "^2.6.2",
