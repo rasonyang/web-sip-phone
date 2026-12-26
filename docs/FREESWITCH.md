@@ -169,6 +169,16 @@ such an answer, and the phone then sent a BYE (`Reason: SIP;cause=488`).
 Standard SIP `CANCEL` (before answer) and `BYE` (after answer, from either leg) end the call as
 usual; Web SIP Phone requires no custom hangup signaling.
 
+To transfer a bridged call, use `uuid_transfer` with the browser leg's UUID:
+
+- `uuid_transfer <uuid> -bleg <dest>` sends the other party to `<dest>`. If the call is not bridged,
+  this sends the phone itself there.
+- `uuid_transfer <uuid> <dest>` sends the phone itself there, not the other party.
+
+`deflect` and `uuid_deflect` do not transfer the call: they send a REFER, which the phone refuses
+with `603 Decline`. The refusal changes nothing in the call, but FreeSWITCH 1.11.5 then ends it by
+itself 9 to 10 s later (`BLIND_TRANSFER`).
+
 ## 5. Live acceptance checklist (design.md §22.3)
 
 These items require a real FreeSWITCH environment and cannot be exercised by the automated test

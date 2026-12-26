@@ -968,6 +968,10 @@ only to hold the ended call on screen for a moment, so an INVITE arriving inside
 RESET immediately and is accepted. Nothing about answering an INVITE may depend on a background
 timer having fired — see §13.3.
 
+The phone places no calls of its own, so a REFER in an established call is refused with
+`603 Decline`, whatever its target. Before that, and for a REFER without a `Refer-To`, SIP.js itself
+answers 480. Neither changes anything in the call.
+
 ---
 
 # 13. State Model
