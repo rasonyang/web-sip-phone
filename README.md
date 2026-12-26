@@ -125,10 +125,10 @@ first, so a tab that already has one is left alone). The new instance sets the m
 without sending `hello` again (a fresh `hello` is answered as usual). An update or reload leaves the
 previous content script orphaned: it tears itself down — removing its widget and the marker, and no
 longer answering `hello` — when the new instance replaces it, or as soon as it notices its extension
-context is gone. If the extension is disabled or removed with no replacement, the marker goes the
-next time the orphan is asked anything (a `hello`, the tab regaining focus), so a page that sees the
-marker but gets no `hello` reply should treat the extension as absent; if it is enabled again, the
-marker comes back without a refresh. One exception on the first update to 1.0.6 only: a 1.0.5 content script predates
+context is gone. If the extension is disabled or removed with no replacement, the widget and the
+marker go within 2 s on a visible tab, and on a hidden one as soon as it is shown again, so a page
+that sees the marker but gets no `hello` reply should treat the extension as absent; if it is
+enabled again, the marker comes back without a refresh. One exception on the first update to 1.0.6 only: a 1.0.5 content script predates
 this teardown, so its widget is removed but it can still answer a `hello` from an open tab with its
 old `extensionVersion`; ignore a `hello` reply whose `extensionVersion` is older than one already seen.
 
