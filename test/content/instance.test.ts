@@ -350,10 +350,11 @@ describe("context check", () => {
     const host = hostEl();
     expect(old.disposed).toBe(false);
 
-    // Both share one fake chrome: the id is gone only while the old instance's check is due.
+    // Both share one fake chrome: the id is gone for two checks of the old instance (at 900 and
+    // 1800 ms) and only one of the new (at 1400 ms).
     const runtime = fake.runtime as { id: string | undefined };
     runtime.id = undefined;
-    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(1300);
     runtime.id = "fake-id";
 
     expect(old.disposed).toBe(true);
@@ -361,6 +362,24 @@ describe("context check", () => {
     expect(hostEl()).toBe(host);
     expect(hosts()).toHaveLength(1);
     expect(document.documentElement.dataset.webSipPhone).toBe("9.9.9");
+  });
+});
+
+describe("context check and replacement", () => {
+  it.each([0, 200, 400, 899])("a widget=page page keeps its widget when the replacement comes after %i ms", async (gap) => {
+    declare();
+    mount();
+    await flush();
+    hello();
+    // The worst case: a check is due right after the context goes.
+    await vi.advanceTimersByTimeAsync(899);
+    const runtime = fake.runtime as { id: string | undefined };
+    runtime.id = undefined;
+    await vi.advanceTimersByTimeAsync(gap);
+    runtime.id = "fake-id";
+    mount();
+    expect(shown()).toBe(true);
+    expect(hostEl().dataset.hello).toBe("1");
   });
 });
 

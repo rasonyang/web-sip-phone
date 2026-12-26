@@ -126,9 +126,10 @@ without sending `hello` again (a fresh `hello` is answered as usual). An update 
 previous content script orphaned: it tears itself down — removing its widget and the marker, and no
 longer answering `hello` — when the new instance replaces it, or as soon as it notices its extension
 context is gone. If the extension is disabled or removed with no replacement, the widget and the
-marker go within 2 s on a visible tab, and on a hidden one as soon as it is shown again, so a page
-that sees the marker but gets no `hello` reply should treat the extension as absent; if it is
-enabled again, the marker comes back without a refresh. One exception on the first update to 1.0.6 only: a 1.0.5 content script predates
+marker go within 2 s on a visible tab, and on a hidden one as soon as it is shown again or the page
+next sends a message, whichever comes first, so a page that sees the marker but gets no `hello`
+reply should treat the extension as absent; if it is enabled again, the marker comes back without a
+refresh. One exception on the first update to 1.0.6 only: a 1.0.5 content script predates
 this teardown, so its widget is removed but it can still answer a `hello` from an open tab with its
 old `extensionVersion`; ignore a `hello` reply whose `extensionVersion` is older than one already seen.
 
@@ -152,9 +153,10 @@ keep it away until the page itself says otherwise, with a static tag in the serv
   declaration, and the widget behaves as it always has. If several `web-sip-phone` tags are present,
   the first one decides.
 - When the extension updates, the replacement instance keeps what the old one knew, so an agent's
-  widget stays up without a second `hello`; a page that had not said `hello` stays hidden. On the
-  update from 1.1.0 or earlier, whose widget was always shown, it stays shown until the page sends
-  `deprovision` or is reloaded.
+  widget stays up without a second `hello`; a page that had not said `hello` stays hidden. This does
+  not hold once the old one is gone, as after the extension was disabled for a second or more: send
+  `hello` again when the marker comes back. On the update from 1.1.0 or earlier, whose widget was
+  always shown, it stays shown until the page sends `deprovision` or is reloaded.
 - The presence marker, the `hello` reply and the `state` messages are unchanged; only visibility is.
 
 **Transport.** `window.postMessage` on the page's own window — no `externally_connectable`, no
