@@ -290,11 +290,10 @@ export class CallSessionManager {
       }
       // The helpers resolve when the re-INVITE is sent; its outcome comes through the delegate.
       await new Promise<void>((resolve, reject) => {
-        const requestDelegate = {
-          onAccept: () => resolve(),
-          onReject: (r: { message: { statusCode?: number } }) =>
-            reject(new Error(`re-INVITE refused with ${r.message.statusCode}`))
-        };
+        const refused = (r: { message: { statusCode?: number } }) =>
+          reject(new Error(`re-INVITE refused with ${r.message.statusCode}`));
+        // A 3xx is a refusal too, and SIP.js reports it through onRedirect only (rasonyang/SIP.js#6).
+        const requestDelegate = { onAccept: () => resolve(), onReject: refused, onRedirect: refused };
         const sent =
           ev === "HOLD"
             ? applyHoldAction(s as never, requestDelegate)

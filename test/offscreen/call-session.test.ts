@@ -11,6 +11,7 @@ import { CallSessionManager, type InvitationLike } from "../../src/offscreen/cal
 interface RequestDelegate {
   onAccept(): void;
   onReject(r: { message: { statusCode: number } }): void;
+  onRedirect(r: { message: { statusCode: number } }): void;
 }
 const { applyTalkAction, applyHoldAction } = vi.hoisted(() => ({
   applyTalkAction: vi.fn((_session: unknown, _action: string, _delegate: RequestDelegate) => Promise.resolve()),
@@ -283,6 +284,51 @@ describe("the outcome of a re-INVITE (#50)", () => {
     expect(applyHoldAction).toHaveBeenCalledTimes(2);
   });
 
+  // A 3xx is a refusal too. SIP.js reports it through onRedirect only (rasonyang/SIP.js#6).
+  it("a redirected hold is a refusal: ACTIVE, the waiting event is carried out, and a repeat works", async () => {
+    const mgr = makeManager();
+    const inv = await activeCall(mgr);
+    await inv.fireNotify("hold");
+    await inv.fireNotify("hold"); // waits
+    holdDelegate().onRedirect({ message: { statusCode: 302 } });
+    await flush();
+    expect(mgr.callState()).toBe(CallState.Active);
+    expect(applyHoldAction).toHaveBeenCalledTimes(2); // the event that waited
+    holdDelegate().onRedirect({ message: { statusCode: 302 } });
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(mgr.callState()).toBe(CallState.Active);
+    expect(applyHoldAction).toHaveBeenCalledTimes(2);
+
+    await inv.fireNotify("hold");
+    expect(applyHoldAction).toHaveBeenCalledTimes(3);
+    holdDelegate().onAccept();
+    await flush();
+    expect(mgr.callState()).toBe(CallState.Held);
+  });
+
+  it("a redirected talk is a refusal: HELD, the waiting event is carried out, and a repeat works", async () => {
+    const mgr = makeManager();
+    const inv = await activeCall(mgr);
+    await inv.fireNotify("hold");
+    holdDelegate().onAccept();
+    await inv.fireNotify("talk");
+    await inv.fireNotify("talk"); // waits
+    talkDelegate().onRedirect({ message: { statusCode: 302 } });
+    await flush();
+    expect(mgr.callState()).toBe(CallState.Held);
+    expect(applyTalkAction).toHaveBeenCalledTimes(2); // the event that waited
+    talkDelegate().onRedirect({ message: { statusCode: 302 } });
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(mgr.callState()).toBe(CallState.Held);
+    expect(applyTalkAction).toHaveBeenCalledTimes(2);
+
+    await inv.fireNotify("talk");
+    expect(applyTalkAction).toHaveBeenCalledTimes(3);
+    talkDelegate().onAccept();
+    await flush();
+    expect(mgr.callState()).toBe(CallState.Active);
+  });
+
   it("a hold repeated during a hold that is then refused is sent once", async () => {
     const mgr = makeManager();
     const inv = await activeCall(mgr);
@@ -299,7 +345,8 @@ describe("the outcome of a re-INVITE (#50)", () => {
 
   it.each([
     ["onAccept", (d: RequestDelegate) => d.onAccept()],
-    ["onReject", refuse]
+    ["onReject", refuse],
+    ["onRedirect", (d: RequestDelegate) => d.onRedirect({ message: { statusCode: 302 } })]
   ])("a late %s of a dropped call changes nothing in the call that is there now", async (_name, outcome) => {
     const mgr = makeManager();
     const dropped = await activeCall(mgr);
