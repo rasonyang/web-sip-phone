@@ -18,7 +18,7 @@ beforeEach(() => {
 
 const settle = () => new Promise((r) => setTimeout(r, 60));
 
-async function activeCall() {
+async function ringingCall() {
   const h = await readyHarness();
   const { raw, dialog } = serverInvite({ user: "1001", domain: "voice.example.com" });
   const sent = () => h.transport().sent;
@@ -34,6 +34,18 @@ async function activeCall() {
     await settle();
     return sent().slice(at);
   };
+  /** Sends a REFER and returns the status code or the method of everything the phone sends to it. */
+  const refer = async () => {
+    const sentNow = await deliver(
+      inDialogRequest(dialog, "REFER" as never, { extraHeaders: ["Refer-To: <sip:9999@voice.example.com>"] })
+    );
+    return sentNow.map((m) => /^(?:SIP\/2\.0 )?(\w+)/.exec(m)?.[1]);
+  };
+  return { h, dialog, deliver, refer };
+}
+
+async function activeCall() {
+  const { h, dialog, deliver, refer } = await ringingCall();
   const answered = await deliver(notify(dialog, "talk"));
   await deliver(ackFor(answered.find((m) => m.startsWith("SIP/2.0 200") && /INVITE/.test(header(m, "CSeq")))!, dialog));
   /** Sends the event, accepts the re-INVITE, and returns the direction it asked for. */
@@ -43,13 +55,6 @@ async function activeCall() {
     await deliver(replyTo(invite, 200, "OK", { toTag: dialog.serverTag, body: invite.split("\r\n\r\n")[1] }));
     return /a=(send\w+|recvonly|inactive)/.exec(invite)?.[1];
   };
-  /** Sends a REFER and returns the status code or the method of everything the phone sends to it. */
-  const refer = async () => {
-    const sentNow = await deliver(
-      inDialogRequest(dialog, "REFER" as never, { extraHeaders: ["Refer-To: <sip:9999@voice.example.com>"] })
-    );
-    return sentNow.map((m) => /^(?:SIP\/2\.0 )?(\w+)/.exec(m)?.[1]);
-  };
   return { h, dialog, deliver, change, refer };
 }
 
@@ -58,6 +63,14 @@ describe("a REFER in a call", () => {
     const c = await activeCall();
     expect(await c.change("hold")).toBe("sendonly");
     expect(await c.change("talk")).toBe("sendrecv");
+  });
+
+  it("control: is refused by SIP.js while the phone rings, which goes on ringing", async () => {
+    const c = await ringingCall();
+    const statuses = c.h.statuses.length;
+    expect(await c.refer()).toEqual(["480"]);
+    expect(c.h.statuses).toHaveLength(statuses);
+    expect(c.h.ringing()).toBe(true);
   });
 
   it("is refused in an active call, and changes nothing", async () => {
