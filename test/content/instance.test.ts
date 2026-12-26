@@ -186,7 +186,7 @@ describe("content script instance", () => {
     reply = null;
     const instance = mount();
     await flush();
-    expect(vi.getTimerCount()).toBe(1);
+    expect(vi.getTimerCount()).toBe(2); // the retry and the context check
     expect(fake.runtime.onMessage.listeners).toHaveLength(1);
 
     invalidate();
@@ -253,6 +253,133 @@ describe("content script instance", () => {
     expect(mountWebSipPhone()).toBeNull();
     expect(hosts()).toHaveLength(0);
     expect(document.documentElement.dataset.webSipPhone).toBeUndefined();
+  });
+});
+
+describe("context check", () => {
+  let visibility: "hidden" | "visible";
+
+  beforeEach(() => {
+    visibility = "visible";
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
+  });
+
+  afterEach(() => {
+    delete (document as unknown as Record<string, unknown>).visibilityState;
+  });
+
+  function become(next: "hidden" | "visible"): void {
+    visibility = next;
+    document.dispatchEvent(new Event("visibilitychange"));
+  }
+
+  it("tears a visible instance down within 2 s of the context going, with no message and no event", async () => {
+    const instance = mount();
+    await flush();
+    const sent = fake.sentRuntimeMessages.length;
+    // Only the id goes: a message sent by the check would be recorded.
+    (fake.runtime as { id: string | undefined }).id = undefined;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(instance.disposed).toBe(true);
+    expect(hosts()).toHaveLength(0);
+    expect(document.documentElement.dataset.webSipPhone).toBeUndefined();
+    expect(fake.runtime.onMessage.listeners).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(fake.sentRuntimeMessages).toHaveLength(sent);
+  });
+
+  it("sends no message from a healthy visible instance in 60 s", async () => {
+    const instance = mount();
+    await flush();
+    const sent = fake.sentRuntimeMessages.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fake.sentRuntimeMessages).toHaveLength(sent);
+    expect(instance.disposed).toBe(false);
+  });
+
+  it("runs no timer in a hidden document, which is torn down when it is shown", async () => {
+    visibility = "hidden";
+    const instance = mount();
+    await flush();
+    expect(vi.getTimerCount()).toBe(0);
+    invalidate();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(instance.disposed).toBe(false);
+    become("visible");
+    expect(instance.disposed).toBe(true);
+    expect(hosts()).toHaveLength(0);
+    expect(document.documentElement.dataset.webSipPhone).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("follows the visibility: hidden it stops, shown again there is one timer", async () => {
+    mount();
+    await flush();
+    expect(vi.getTimerCount()).toBe(1);
+    become("hidden");
+    expect(vi.getTimerCount()).toBe(0);
+    become("visible");
+    expect(vi.getTimerCount()).toBe(1);
+    become("visible");
+    expect(vi.getTimerCount()).toBe(1);
+    become("hidden");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("a sleeping worker tears nothing down", async () => {
+    const instance = mount();
+    await flush();
+    fake.runtime.sendMessage = async () => {
+      throw new Error("Could not establish connection. Receiving end does not exist.");
+    };
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(instance.disposed).toBe(false);
+    expect(hosts()).toHaveLength(1);
+    expect(document.documentElement.dataset.webSipPhone).toBe("9.9.9");
+  });
+
+  it("the late teardown of an old instance leaves the marker and the host of the new one", async () => {
+    const old = mount();
+    await vi.advanceTimersByTimeAsync(500);
+    // Keep the replace event from the old instance, so that only its own check can end it.
+    const block = (e: Event): void => e.stopImmediatePropagation();
+    window.addEventListener(REPLACE_EVENT, block, true);
+    const next = mount();
+    window.removeEventListener(REPLACE_EVENT, block, true);
+    await flush();
+    const host = hostEl();
+    expect(old.disposed).toBe(false);
+
+    // Both share one fake chrome: the id is gone for two checks of the old instance (at 900 and
+    // 1800 ms) and only one of the new (at 1400 ms).
+    const runtime = fake.runtime as { id: string | undefined };
+    runtime.id = undefined;
+    await vi.advanceTimersByTimeAsync(1300);
+    runtime.id = "fake-id";
+
+    expect(old.disposed).toBe(true);
+    expect(next.disposed).toBe(false);
+    expect(hostEl()).toBe(host);
+    expect(hosts()).toHaveLength(1);
+    expect(document.documentElement.dataset.webSipPhone).toBe("9.9.9");
+  });
+});
+
+describe("context check and replacement", () => {
+  it.each([0, 200, 400, 899])("a widget=page page keeps its widget when the replacement comes after %i ms", async (gap) => {
+    declare();
+    mount();
+    await flush();
+    hello();
+    // The worst case: a check is due right after the context goes.
+    await vi.advanceTimersByTimeAsync(899);
+    const runtime = fake.runtime as { id: string | undefined };
+    runtime.id = undefined;
+    await vi.advanceTimersByTimeAsync(gap);
+    runtime.id = "fake-id";
+    mount();
+    expect(shown()).toBe(true);
+    expect(hostEl().dataset.hello).toBe("1");
   });
 });
 

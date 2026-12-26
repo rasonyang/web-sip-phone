@@ -70,6 +70,7 @@ export function mountWebSipPhone(): WebSipPhoneInstance | null {
   let onRuntimeMessage: ((raw: unknown, sender?: unknown, sendResponse?: (response: unknown) => void) => boolean) | null = null;
   let onResize: (() => void) | null = null;
   let onReplace: (() => void) | null = null;
+  let contextCheck: ReturnType<typeof setInterval> | undefined;
 
   const guard = createRuntimeGuard(() => teardown());
   if (!guard.alive()) {
@@ -250,6 +251,27 @@ export function mountWebSipPhone(): WebSipPhoneInstance | null {
   document.addEventListener("visibilitychange", maybeNudgeRecovery);
   window.addEventListener("focus", maybeNudgeRecovery);
 
+  // Disabling the extension injects no replacement and sends no event, so a tab that stays in
+  // front has to look for itself. Reading the id is local: it never wakes the service worker.
+  // A hidden document needs no timer, since maybeNudgeRecovery checks when it is shown again.
+  // Only the second miss in a row ends the instance: a replacement reads what this one knew off
+  // its host, so an update must find the host still there. Two intervals stay within 2 s.
+  function watchContext(): void {
+    clearInterval(contextCheck);
+    if (document.visibilityState === "visible") {
+      let missed = false;
+      contextCheck = setInterval(() => {
+        if (missed) {
+          guard.alive();
+        }
+        // Not through the guard, which tears down on the first miss.
+        missed = !chrome.runtime?.id;
+      }, 900);
+    }
+  }
+  document.addEventListener("visibilitychange", watchContext);
+  watchContext();
+
   /**
    * Tell the worker this document is live, so it can judge whether the site still is. The worker
    * cannot find us itself: without the `tabs` permission a tab's URL is hidden from it once the
@@ -417,6 +439,8 @@ export function mountWebSipPhone(): WebSipPhoneInstance | null {
       clearTimeout(t);
     }
     timers.clear();
+    clearInterval(contextCheck);
+    document.removeEventListener("visibilitychange", watchContext);
     document.removeEventListener("visibilitychange", maybeNudgeRecovery);
     window.removeEventListener("focus", maybeNudgeRecovery);
     document.removeEventListener("prerenderingchange", onActivated);
