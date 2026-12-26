@@ -8,7 +8,7 @@ changes, change it here in the same commit.
 
 - **Category (Chrome Web Store):** Workflow & Planning
 - **Language:** English
-- **Version:** 1.2.1
+- **Version:** 1.2.2
 - **Privacy policy URL:** https://github.com/rasonyang/web-sip-phone/blob/main/PRIVACY.md
 - **Support URL:** https://github.com/rasonyang/web-sip-phone/issues
 
