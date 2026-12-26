@@ -42,9 +42,8 @@ describe("FreeSWITCH-controlled outbound (Agent First)", () => {
     expect(reInvite).toContain("a=sendonly");
     const beforeHoldReply = h.transport().sent.length;
     h.transport().deliver(replyTo(reInvite, 200, "OK", { toTag: dialog.serverTag, body: reInvite.split("\r\n\r\n")[1] }));
-    // sip.js only clears its "pendingReinvite" latch once the client's ACK for the hold
-    // re-INVITE has actually gone out; wait for it before sending the next event, or the
-    // resume re-INVITE below races the ACK and is rejected with RequestPendingError.
+    // Wait for the client's ACK, which ends the hold's re-INVITE, so that the talk below arrives
+    // while HELD. One that arrives earlier waits for that end: see reinvite-race.test.ts.
     await h.sentRequest("ACK", beforeHoldReply);
 
     // 9. Event: talk while HELD → re-INVITE with sendrecv.
@@ -119,8 +118,8 @@ describe("FreeSWITCH-controlled outbound (Agent First)", () => {
     expect(reInvite).toContain("a=sendonly");
     const beforeHoldReply = h.transport().sent.length;
     h.transport().deliver(replyTo(reInvite, 200, "OK", { toTag: dialog.serverTag, body: reInvite.split("\r\n\r\n")[1] }));
-    // Same pendingReinvite latch as the hold/resume test: wait for the client's ACK before
-    // moving on, so the BYE below isn't racing an in-flight re-INVITE transaction.
+    // As in the hold/resume test: the call is HELD once the client's ACK has ended the re-INVITE,
+    // so wait for it, or the BYE below isn't one while HELD.
     await h.sentRequest("ACK", beforeHoldReply);
 
     const beforeBye = h.transport().sent.length;

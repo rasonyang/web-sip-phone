@@ -26,7 +26,7 @@ the page's own softphone bar owns all call-facing UI. SIP support comes from a
 (Call-Info answer-after auto-answer, remote `Event: talk`/`Event: hold` control).
 
 ## Build and install
-- `npm install` (builds the pinned SIP.js fork from git — first run is slow)
+- `npm install` (takes the SIP.js fork as the package of a pinned release)
 - `npm run gen-icons && npm run build` → `dist/`
 - `npm test` — unit + integration tests (Vitest)
 - `npm run package` — builds, then writes one zip per store from the same files:

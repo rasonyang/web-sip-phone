@@ -2,7 +2,7 @@ import { FAKE_SDP } from "./sip-fixtures.js";
 
 type Modifier = (d: RTCSessionDescriptionInit) => Promise<RTCSessionDescriptionInit>;
 
-/** Minimal SDH: no WebRTC in Node. Applies modifiers so hold/resume SDP rewriting is observable. */
+/** Minimal SDH: no WebRTC in Node. Applies the `hold` option and modifiers so hold/resume SDP is observable. */
 export class FakeSDH {
   static created: FakeSDH[] = [];
   /** When set, getDescription() waits on it — models ICE gathering that outlasts a CANCEL. */
@@ -15,11 +15,13 @@ export class FakeSDH {
   }
 
   async getDescription(
-    _options?: unknown,
+    options?: { hold?: boolean },
     modifiers?: Modifier[]
   ): Promise<{ body: string; contentType: string }> {
     await FakeSDH.gate;
-    let desc: RTCSessionDescriptionInit = { type: "offer", sdp: FAKE_SDP };
+    // As the web handler does, in offers and in answers.
+    const sdp = options?.hold ? FAKE_SDP.replace("a=sendrecv", "a=sendonly") : FAKE_SDP;
+    let desc: RTCSessionDescriptionInit = { type: "offer", sdp };
     for (const m of modifiers ?? []) {
       desc = await m(desc);
     }

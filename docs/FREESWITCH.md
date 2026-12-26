@@ -141,16 +141,25 @@ uuid_phone_event <uuid> talk
   `RINGING → ACTIVE`.
 - While `DIALING` (Agent First, before the bridge completes): marks the destination answered,
   `DIALING → ACTIVE`.
-- While `HELD`: resumes the call, `HELD → ACTIVE` (no separate `Event: resume` exists).
+- While `HELD`: resumes the call via a re-INVITE (`sendrecv`), `HELD → ACTIVE` once it is accepted
+  (no separate `Event: resume` exists).
 - While `ACTIVE`: idempotent no-op.
 
 ```text
 uuid_phone_event <uuid> hold
 ```
 
-- While `ACTIVE`: puts the call on hold via a re-INVITE (`sendonly`), `ACTIVE → HELD`.
+- While `ACTIVE`: puts the call on hold via a re-INVITE (`sendonly`), `ACTIVE → HELD` once it is
+  accepted. The phone sends no audio during the hold.
 - While already `HELD`: idempotent no-op.
 - While `RINGING`, `DIALING`, or `ENDED`: not executed.
+
+`talk` and `hold` may follow each other without a pause. One that arrives while the phone's own
+re-INVITE is under way takes effect when that has finished; if several arrive, the last one counts.
+
+The phone answers these NOTIFYs with 200 at once, so the 200 does not say that the hold or resume was
+accepted. If FreeSWITCH refuses the re-INVITE (a 491, for example), the call goes on as before and
+the phone does not try again: send the event once more.
 
 Standard SIP `CANCEL` (before answer) and `BYE` (after answer, from either leg) end the call as
 usual; Web SIP Phone requires no custom hangup signaling.
@@ -170,7 +179,7 @@ instance and an unpacked build of `dist/`.
 | 4 | Agent First outbound calls | `originate` with `Call-Info: ;answer-after=0` to the account; confirm auto-answer with no local UI **and no ringtone**, then `Event: talk` moves to ACTIVE | **PASS** (2026-09-10) — `originate {sip_h_Call-Info=<sip:fs>;answer-after=0}user/1001 &park()` against the native FreeSWITCH 1.11.1 via the local Caddy (`ws.aicc.test` → `192.168.31.55:7443`). Diag: `controlled outbound INVITE; auto-answering {delaySeconds:0}`; the ringtone `<audio>` element never left `paused=true` for the whole call (polled at 25 ms). FreeSWITCH saw 180 Ringing then 200 OK without any `uuid_phone_event`; `talk` afterwards logged `NOTIFY talk in DIALING → ACTIVE`, BYE ended it in ACTIVE. |
 | 5 | Normal inbound calls | Call the account from another extension/trunk with no `Answer-After`; confirm the bundled ringtone loops for as long as the call rings, while Web SIP Phone still renders no ringing UI (RINGING is internal-only) | **PASS** (2026-09-10) — `originate user/1001 &park()` (no Call-Info). Diag `normal inbound INVITE; awaiting remote answer` at +58 ms, ringtone element `paused=false` at +59 ms, and it stayed playing (loop) until the state left RINGING. FreeSWITCH received 180 Ringing and no 200 OK until `talk`. |
 | 6 | BroadSoft `Event: talk` | `uuid_phone_event <uuid> talk` while RINGING and while DIALING; confirm ACTIVE in both cases, and that the ringtone stops on the RINGING one before the caller's audio arrives | **PASS** (2026-09-10) — RINGING: `uuid_phone_event <uuid> talk` → diag `NOTIFY talk in RINGING {next:ACTIVE,execute:true}` at +4066 ms, ringtone `paused=true` at +4079 ms, i.e. 13 ms after the NOTIFY and before `accept()` produced the 200 OK FreeSWITCH logged next. DIALING: `NOTIFY talk in DIALING {next:ACTIVE,execute:false}`, no ringtone activity. Both ended in ACTIVE on BYE. |
-| 7 | BroadSoft `Event: hold` | `uuid_phone_event <uuid> hold` while ACTIVE; confirm HELD, then `talk` to resume | |
+| 7 | BroadSoft `Event: hold` | `uuid_phone_event <uuid> hold` while ACTIVE; confirm HELD, then `talk` to resume. Then both without a pause, in both orders, and check the audio after each | **PASS** (2026-12-26) — unmodified `dist/` in Chromium 156 against FreeSWITCH 1.11.5 over `ws://` on the LAN, no STUN server, one `&echo()` call. `hold` then `talk` without a pause, ten times: 10 of 10 ended `sendrecv` with the echo heard on `#remote-audio`. `talk` then `hold`, ten times: 10 of 10 ended `sendonly`, silent, and no audio packets sent. In all 20 rounds the second event arrived during the re-INVITE (diag `NOTIFY talk during a re-INVITE; waiting for its end`) and was carried out after it. |
 | 8 | CANCEL | Send CANCEL before answer on a RINGING call; confirm the ringtone stops immediately and the call ends with no UI | **PASS** (2026-09-10) — `uuid_kill <uuid>` while ringing: FreeSWITCH sent CANCEL, diag `session terminated in RINGING {mappedEvent:CANCEL}` at +17186 ms, ringtone `paused=true` at +17204 ms (18 ms later). `show channels` back to 0. |
 | 9 | BYE | Send BYE from FreeSWITCH while ACTIVE and while HELD; confirm call ends cleanly in both states | |
 | 10 | No STUN server | Default config (no STUN, no TURN) and `apply-candidate-acl` set on the profile (§1); confirm ICE succeeds and audio flows both directions with the agent on the same network as FreeSWITCH, and again behind NAT | |
