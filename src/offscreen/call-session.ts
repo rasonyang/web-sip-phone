@@ -55,6 +55,10 @@ export class CallSessionManager {
   /** Epoch ms of the last state change, so a reset window can be reported as overdue. */
   private stateSince = Date.now();
   private mediaWired = false;
+  /** Whether a re-INVITE of the phone's own is under way in the current session. */
+  private reinviting = false;
+  /** The last talk or hold that arrived during that re-INVITE. */
+  private waitingEvent: CallEvent | null = null;
 
   constructor(private deps: CallSessionDeps) {}
 
@@ -155,6 +159,8 @@ export class CallSessionManager {
 
     this.session = invitation;
     this.mediaWired = false;
+    this.reinviting = false;
+    this.waitingEvent = null;
     invitation.delegate = { onNotify: (n) => void this.handleNotify(n) };
     invitation.stateChange.addListener((s) => this.handleSessionState(invitation, s));
     this.apply(auto ? "INVITE_AUTO" : "INVITE_NORMAL");
@@ -216,51 +222,47 @@ export class CallSessionManager {
       return;
     }
     const ev: CallEvent = eventType === BroadSoftEvent.Hold ? "HOLD" : "TALK";
+    await n.accept();
+    if (this.reinviting) {
+      diag("broadsoft", `NOTIFY ${eventType} during a re-INVITE; waiting for its end`);
+      this.waitingEvent = ev;
+      return;
+    }
     const from = this.state;
     const { state, execute } = transition(from, ev);
     diag("broadsoft", `NOTIFY ${eventType} in ${from}`, { next: state, execute });
 
-    // RINGING+talk answers the call: never fake a successful answer by reporting ACTIVE
-    // before invitation.accept() actually resolves. Every other transition (HOLD,
-    // HELD→ACTIVE resume, and all no-op/idempotent cases) still applies its state change
-    // immediately, since those don't depend on a SIP action succeeding first.
-    const answerBeforeActive = execute && ev === "TALK" && from === CallState.Ringing;
-    if (!answerBeforeActive) {
-      this.setState(state);
-    }
-    await n.accept();
-
+    // A state change that needs a SIP action waits for its success: never report ACTIVE before
+    // invitation.accept() resolves, nor HELD or ACTIVE before the re-INVITE is accepted.
     if (!execute) {
+      this.setState(state);
       return;
     }
     const s = this.session;
     if (!s) {
       return;
     }
+    if (from !== CallState.Ringing) {
+      await this.reinvite(s, ev, state);
+      return;
+    }
     try {
-      if (ev === "HOLD") {
-        await applyHoldAction(s as never);
-      } else if (answerBeforeActive) {
-        // The state deliberately stays RINGING until accept() resolves (see above), which
-        // takes as long as ICE gathering: stop the ringtone here instead of waiting for the
-        // state to leave RINGING, or it would still be ringing over the caller's audio.
-        this.deps.ringtone.stop();
-        await s.accept({ sessionDescriptionHandlerOptions: { constraints: MIC_CONSTRAINTS } });
-        // Since rasonyang/SIP.js#1 accept() rejects when a CANCEL wins the race; earlier versions
-        // resolved it. Either way a settled accept() does not mean the call is still ours, and
-        // marking it ACTIVE with an empty slot (or over a newer call) wedges the phone.
-        if (this.session !== s) {
-          diag("broadsoft", "call ended while the answer was in flight; not marking ACTIVE");
-          return;
-        }
-        this.setState(CallState.Active);
-        this.wireMedia();
-      } else {
-        // HELD → ACTIVE resume: re-INVITE with sendrecv.
-        await applyTalkAction(s as never, TalkAction.Talk);
+      // The state deliberately stays RINGING until accept() resolves (see above), which
+      // takes as long as ICE gathering: stop the ringtone here instead of waiting for the
+      // state to leave RINGING, or it would still be ringing over the caller's audio.
+      this.deps.ringtone.stop();
+      await s.accept({ sessionDescriptionHandlerOptions: { constraints: MIC_CONSTRAINTS } });
+      // Since rasonyang/SIP.js#1 accept() rejects when a CANCEL wins the race; earlier versions
+      // resolved it. Either way a settled accept() does not mean the call is still ours, and
+      // marking it ACTIVE with an empty slot (or over a newer call) wedges the phone.
+      if (this.session !== s) {
+        diag("broadsoft", "call ended while the answer was in flight; not marking ACTIVE");
+        return;
       }
+      this.setState(CallState.Active);
+      this.wireMedia();
     } catch (e) {
-      if (answerBeforeActive && this.session !== s) {
+      if (this.session !== s) {
         // The CANCEL won the race and accept() rejected: expected, not a fault.
         diag("broadsoft", "call ended while the answer was in flight; not marking ACTIVE", {
           error: String(e)
@@ -268,8 +270,55 @@ export class CallSessionManager {
         return;
       }
       diag("broadsoft", "apply action failed", { event: ev, error: String(e) });
-      if (answerBeforeActive) {
-        this.apply("FAIL");
+      this.apply("FAIL");
+    }
+  }
+
+  /**
+   * Hold or resume, and go to `next` once the other side has accepted it. After a refusal the
+   * call is as before and SIP.js has restored everything on its side, so nothing is repaired or
+   * retried here. Then the last event that arrived meanwhile is carried out, if the call is not
+   * already what it asks for (design.md §13.3).
+   */
+  private async reinvite(s: InvitationLike, ev: CallEvent, next: CallState): Promise<void> {
+    this.reinviting = true;
+    let accepted = false;
+    try {
+      // The helpers do nothing, and call no delegate, in any other session state.
+      if (s.state !== "Established") {
+        throw new Error(`session is ${s.state}`);
+      }
+      // The helpers resolve when the re-INVITE is sent; its outcome comes through the delegate.
+      await new Promise<void>((resolve, reject) => {
+        const refused = (r: { message: { statusCode?: number } }) =>
+          reject(new Error(`re-INVITE refused with ${r.message.statusCode}`));
+        // A 3xx is a refusal too, and SIP.js reports it through onRedirect only (rasonyang/SIP.js#6).
+        const requestDelegate = { onAccept: () => resolve(), onReject: refused, onRedirect: refused };
+        const sent =
+          ev === "HOLD"
+            ? applyHoldAction(s as never, requestDelegate)
+            : applyTalkAction(s as never, TalkAction.Talk, requestDelegate);
+        sent.catch(reject);
+      });
+      accepted = true;
+    } catch (e) {
+      diag("broadsoft", "apply action failed", { event: ev, error: String(e) });
+    }
+    // The outcome can come long after the call was dropped; what is here now is not its business.
+    if (this.session !== s) {
+      return;
+    }
+    this.reinviting = false;
+    if (accepted) {
+      this.setState(next);
+    }
+    const waiting = this.waitingEvent;
+    this.waitingEvent = null;
+    if (waiting) {
+      const { state, execute } = transition(this.state, waiting);
+      diag("broadsoft", `waiting ${waiting} in ${this.state} after the re-INVITE`, { next: state, execute });
+      if (execute) {
+        await this.reinvite(s, waiting, state);
       }
     }
   }

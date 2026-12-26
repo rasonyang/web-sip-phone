@@ -39,7 +39,7 @@ Call states such as `DIALING`, `RINGING`, `ACTIVE`, and `HELD` are still maintai
 5. Use standard SIP, WebSocket, and WebRTC capabilities.
 6. The BroadSoft Remote Control portion is based on SIP.js PR #1118.
 7. If PR #1118 does not fully implement `Event: hold`, complete it within this project.
-8. Do not depend on the moving HEAD of the PR branch; pin to an explicit commit.
+8. Do not depend on the moving HEAD of a SIP.js branch; pin to the package of a release.
 9. Do not remotely load JavaScript, WebAssembly, or any other executable code.
 10. All dependencies and icons are bundled into the Extension.
 
@@ -394,7 +394,7 @@ Displays:
 * Current version
 * A short product description
 * A Privacy Policy link
-* The current SIP.js version or pinned commit
+* The pinned SIP.js release
 
 ---
 
@@ -829,8 +829,9 @@ Behavior depends on the current state:
 | ---------------- | ------------------------------------------- |
 | DIALING          | Mark the destination as answered, go ACTIVE |
 | RINGING          | Answer the inbound call, go ACTIVE          |
-| HELD             | Resume the call, go ACTIVE                  |
+| HELD             | Resume the call, go ACTIVE once the re-INVITE is accepted |
 | ACTIVE           | Idempotent success; do not re-execute       |
+| ACTIVE or HELD, during the phone's own re-INVITE | Wait for its end (§13.3) |
 | ENDED            | Ignore                                      |
 | No matching dialog | Reject or ignore and log                  |
 
@@ -850,14 +851,19 @@ Event: hold
 Behavior:
 
 ```text
-ACTIVE → HELD
+ACTIVE → HELD    once the re-INVITE is accepted
 ```
+
+The re-INVITE offers `sendonly`, and the phone sends no audio while the call is held.
 
 Requirements:
 
 * It must belong to the current SIP dialog.
 * If already HELD, treat a repeated Hold as idempotent success.
+* A Hold received during the phone's own re-INVITE waits for its end (§13.3).
 * Hold received in the RINGING, DIALING, or ENDED state is not executed.
+* `ACTIVE` can precede the end of the phone's own answer (Talk while DIALING). A Hold before the
+  SIP session is established is not executed either, and a repeat works once it is.
 * A Hold with no matching dialog must not affect the existing session.
 * Handle the NOTIFY response according to the BroadSoft specification.
 * If SIP.js PR #1118 does not implement Hold completely, add the missing types, parsing, state handling, and tests.
@@ -874,7 +880,7 @@ Event: talk
 State:
 
 ```text
-HELD → ACTIVE
+HELD → ACTIVE    once the re-INVITE is accepted
 ```
 
 Do not add an extra `Event: resume`.
@@ -1014,6 +1020,18 @@ ENDED
   that the manager still owns that invitation before changing state, and a timer is bound to the
   invitation it was armed for. As a backstop, a DIALING/RINGING/ACTIVE/HELD state with an empty
   session slot cannot be a live call; the next INVITE resets it instead of answering 486.
+* ACTIVE and HELD follow the call, not the NOTIFY: a hold or resume changes the state when its
+  re-INVITE has been accepted. The NOTIFY itself is answered 200 at once.
+* The last Talk or Hold counts. One that arrives during the phone's own re-INVITE waits for its
+  end, accepted or refused. The phone then compares the last event with what the call is, and sends
+  one re-INVITE only if they differ.
+* A refused re-INVITE, or one that could not be sent, leaves the call as it was: the state, the
+  audio, and the direction given to the other side's re-INVITE. SIP.js restores all of its part
+  before it reports the refusal, so the phone repairs nothing. It does not repeat the re-INVITE
+  either: one event causes at most one, and a retry would need a timer, which this document cannot
+  rely on. The next Talk or Hold is carried out as usual.
+* The outcome of a re-INVITE can come after its call was dropped, up to 32 s later when there is no
+  response at all. It is ignored unless the manager still owns that session.
 * No transition that gates SIP behavior may depend on a background timer having fired. The
   offscreen document runs hidden, where Chrome throttles timers to the one-minute grid and can
   drop them across a freeze; a timer is allowed to drive when the UI *notices* a change, never
@@ -1708,7 +1726,7 @@ On completion, deliver:
 
 1. Runnable Chrome Extension source code.
 2. Manifest V3 configuration.
-3. A pinned SIP.js fork or pinned-commit dependency.
+3. A SIP.js fork pinned to the package of a release.
 4. The BroadSoft Talk/Hold implementation.
 5. The Options page.
 6. Allow Site management.
