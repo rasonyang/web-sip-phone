@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MockTransport } from "./mock-transport.js";
 import { FakeSDH } from "./fake-sdh.js";
-import { ackFor, cancel, learnClientTag, notify, serverInvite } from "./sip-fixtures.js";
+import { ackFor, cancel, header, inDialogRequest, learnClientTag, notify, serverInvite } from "./sip-fixtures.js";
 import { readyHarness } from "./harness.js";
 
 vi.mock("../../src/offscreen/media.js", async (importOriginal) => ({
@@ -113,5 +113,44 @@ describe("CANCEL while the talk-triggered answer is in flight (#37)", () => {
     expect(h.transport().sent.slice(mark).some((m) => m.startsWith("SIP/2.0 180"))).toBe(true);
     expect(h.transport().sent.slice(mark).some((m) => m.startsWith("SIP/2.0 486"))).toBe(false);
     expect(h.last().callInProgress).toBe(true);
+  });
+});
+
+// These prove the SIP.js release (rasonyang/SIP.js#12 and #23): they pass with it alone.
+describe("a NOTIFY before the call is answered gets a response", () => {
+  async function ringingCall() {
+    const h = await readyHarness();
+    const { raw, dialog } = serverInvite({ user: "1001", domain: "voice.example.com" });
+    const before = h.transport().sent.length;
+    h.transport().deliver(raw);
+    learnClientTag(await h.sentRequest("SIP/2.0 180", before), dialog);
+    // The 180 is sent before the phone is given the call: a NOTIFY in between would not reach it.
+    await vi.waitFor(() => expect(h.ringing()).toBe(true));
+    /** The status lines of the responses to `request`, which is found by its CSeq. */
+    const responses = async (request: string) => {
+      const at = h.transport().sent.length;
+      h.transport().deliver(request);
+      await new Promise((r) => setTimeout(r, 60));
+      const cseq = header(request, "CSeq");
+      return h.transport().sent.slice(at).filter((m) => header(m, "CSeq") === cseq).map((m) => m.split("\r\n")[0]);
+    };
+    return { h, dialog, responses };
+  }
+
+  it("an event other than talk and hold while it rings: 200, and it goes on ringing", async () => {
+    const { h, dialog, responses } = await ringingCall();
+    const other = inDialogRequest(dialog, "NOTIFY", {
+      extraHeaders: ["Event: presence", "Subscription-State: active"]
+    });
+    expect(await responses(other)).toEqual(["SIP/2.0 200 OK"]);
+    expect(h.ringing()).toBe(true);
+  });
+
+  it("talk after the caller has cancelled, before the ACK: 481, and the call stays ended", async () => {
+    const { h, dialog, responses } = await ringingCall();
+    h.transport().deliver(cancel(dialog));
+    await vi.waitFor(() => expect(h.last().callInProgress).toBe(false));
+    expect(await responses(notify(dialog, "talk"))).toEqual(["SIP/2.0 481 Call/Transaction Does Not Exist"]);
+    expect(h.last().callInProgress).toBe(false);
   });
 });

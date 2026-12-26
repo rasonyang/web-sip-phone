@@ -166,6 +166,9 @@ refuses the other's with 491. The call goes on as before here too, but **sending
 can end it**. FreeSWITCH 1.11.5 answered the repeated `hold` with `a=setup:actpass`; Chromium rejects
 such an answer, and the phone then sent a BYE (`Reason: SIP;cause=488`).
 
+A `talk` or `hold` that arrives after the caller has cancelled the call is answered with 481, not 200:
+the call is over, and nothing is wrong with the phone.
+
 Standard SIP `CANCEL` (before answer) and `BYE` (after answer, from either leg) end the call as
 usual; Web SIP Phone requires no custom hangup signaling.
 
