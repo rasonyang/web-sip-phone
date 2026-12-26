@@ -43,6 +43,9 @@ local answer/hold/hangup, DTMF, transfer, multiple accounts, concurrent calls, v
   for the end of its own re-INVITE, not for that of the other side's. Such an event is answered 200
   but can fail, because only one re-INVITE can be under way in a call. The call then goes on as
   before, the phone does not try again, and the same event sent once more works (design.md §13.3).
+  The exception is two re-INVITEs that cross on the way and are both refused with 491: the call goes
+  on, but the same event sent once more can end it, because FreeSWITCH may answer that re-INVITE with
+  `a=setup:actpass`, which Chromium rejects (docs/FREESWITCH.md §4).
 - **Changing the account, STUN or TURN settings during a call is deferred until the call ends.** Saving
   new settings restarts the SIP runtime so the new credentials take effect immediately, except
   while a call is in progress — a settings edit must not drop a live call, so the restart waits

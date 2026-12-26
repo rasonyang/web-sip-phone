@@ -158,8 +158,13 @@ uuid_phone_event <uuid> hold
 re-INVITE is under way takes effect when that has finished; if several arrive, the last one counts.
 
 The phone answers these NOTIFYs with 200 at once, so the 200 does not say that the hold or resume was
-accepted. If FreeSWITCH refuses the re-INVITE (a 491, for example), the call goes on as before and
-the phone does not try again: send the event once more.
+accepted. If FreeSWITCH refuses the re-INVITE, the call goes on as before and the phone does not try
+again: send the event once more.
+
+The exception is a collision: the phone and FreeSWITCH send a re-INVITE at the same time and each
+refuses the other's with 491. The call goes on as before here too, but **sending the event once more
+can end it**. FreeSWITCH 1.11.5 answered the repeated `hold` with `a=setup:actpass`; Chromium rejects
+such an answer, and the phone then sent a BYE (`Reason: SIP;cause=488`).
 
 Standard SIP `CANCEL` (before answer) and `BYE` (after answer, from either leg) end the call as
 usual; Web SIP Phone requires no custom hangup signaling.
