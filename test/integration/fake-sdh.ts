@@ -8,6 +8,8 @@ export class FakeSDH {
   /** When set, getDescription() waits on it — models ICE gathering that outlasts a CANCEL. */
   static gate: Promise<void> | null = null;
   lastLocalSdp = "";
+  /** How often SIP.js took back an offer. */
+  rollbacks = 0;
   peerConnection = undefined; // call-session tolerates a missing peerConnection
 
   constructor() {
@@ -30,6 +32,11 @@ export class FakeSDH {
   }
 
   setDescription(_sdp: string): Promise<void> {
+    return Promise.resolve();
+  }
+
+  rollbackDescription(): Promise<void> {
+    this.rollbacks++;
     return Promise.resolve();
   }
 

@@ -1025,7 +1025,8 @@ ENDED
   invitation it was armed for. As a backstop, a DIALING/RINGING/ACTIVE/HELD state with an empty
   session slot cannot be a live call; the next INVITE resets it instead of answering 486.
 * ACTIVE and HELD follow the call, not the NOTIFY: a hold or resume changes the state when its
-  re-INVITE has been accepted. The NOTIFY itself is answered 200 at once.
+  re-INVITE has been accepted. The NOTIFY itself is answered 200 at once, or 481 if the caller has
+  already cancelled the call.
 * The last Talk or Hold counts. One that arrives during the phone's own re-INVITE waits for its
   end, accepted or refused. The phone then compares the last event with what the call is, and sends
   one re-INVITE only if they differ.

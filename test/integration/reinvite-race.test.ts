@@ -92,6 +92,7 @@ describe("talk and hold around a pending re-INVITE", () => {
   it("D: hold again, and resume, after the first hold was redirected with 302", async () => {
     const c = await activeCall();
     await c.answer(await c.pending(await c.event("hold")), 302, "Moved Temporarily");
+    expect(FakeSDH.created.at(-1)!.rollbacks).toBe(1); // without it the call has no audio
     const at = await c.event("hold");
     expect(c.reInvites(at)).toEqual(["sendonly"]);
     await c.answer(await c.pending(at));
@@ -102,6 +103,7 @@ describe("talk and hold around a pending re-INVITE", () => {
     const c = await activeCall();
     await c.answer(await c.pending(await c.event("hold")));
     await c.answer(await c.pending(await c.event("talk")), 302, "Moved Temporarily");
+    expect(FakeSDH.created.at(-1)!.rollbacks).toBe(1);
     expect(c.reInvites(await c.event("talk"))).toEqual(["sendrecv"]);
   });
 });
