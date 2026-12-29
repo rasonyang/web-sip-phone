@@ -5,7 +5,7 @@ import type { UaFactory } from "../../src/offscreen/sip-runtime.js";
 import { fakeSdhFactory } from "./fake-sdh.js";
 import { FakeWebSocket } from "./fake-websocket.js";
 import { CONFIG, makeHarness } from "./harness.js";
-import { ackFor, inDialogRequest, isRequest, learnClientTag, notify, serverInvite } from "./sip-fixtures.js";
+import { ackFor, cancel, inDialogRequest, isRequest, learnClientTag, notify, serverInvite } from "./sip-fixtures.js";
 
 vi.mock("../../src/offscreen/media.js", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -214,5 +214,69 @@ describe("the connection dies during a call", () => {
     expect(FakeWebSocket.instances).toHaveLength(3);
     expect(count("UPDATE")).toBe(2);
     expect(h.last()).toMatchObject({ phase: "ready", callInProgress: true });
+  });
+
+  // No heartbeat runs in these: whether the INVITE can be answered must not depend on a timer.
+  describe("an INVITE while the phone still holds a call that has outlived its connection", () => {
+    async function invited(updateStatus: number | null) {
+      const { h, dialog: oldCall, first } = await inCall();
+      first.dead = true;
+      await vi.advanceTimersByTimeAsync(RECONNECTED_MS);
+      expect(h.last()).toMatchObject({ phase: "ready", callInProgress: true });
+      FakeWebSocket.updateStatus = updateStatus;
+      const { raw, dialog } = serverInvite({ user: "1001", domain: "voice.example.com" });
+      FakeWebSocket.latest().deliver(raw);
+      await vi.advanceTimersByTimeAsync(100);
+      const answers = (): string[] =>
+        FakeWebSocket.instances
+          .flatMap((ws) => ws.sent)
+          .filter((m) => m.startsWith("SIP/2.0 ") && m.includes(dialog.callId) && /^CSeq: \d+ INVITE/m.test(m))
+          .map((m) => m.slice(8, 11))
+          .filter((code) => code >= "200");
+      return { h, oldCall, dialog, answers };
+    }
+
+    it("rings at once if the other side no longer has that call", async () => {
+      const { h, answers } = await invited(481);
+      expect(h.ringing()).toBe(true);
+      expect(h.last().callInProgress).toBe(true);
+      expect(answers()).toEqual([]);
+    });
+
+    it("gets 486 if the call goes on, which stays as it is", async () => {
+      const { h, answers } = await invited(200);
+      expect(answers()).toEqual(["486"]);
+      expect(h.ringing()).toBe(false);
+      expect(h.last().callInProgress).toBe(true);
+      expect(count("BYE")).toBe(0);
+    });
+
+    it("is dropped if its caller gives up before the answer; the phone is idle afterwards", async () => {
+      const { h, dialog, answers } = await invited(null);
+      FakeWebSocket.latest().deliver(cancel(dialog));
+      await vi.advanceTimersByTimeAsync(40_000); // the check has timed out
+      expect(answers()).toEqual(["487"]);
+      expect(h.ringing()).toBe(false);
+      expect(h.last().callInProgress).toBe(false);
+      await expectNextInviteRings();
+    });
+
+    it("rings if the other side ends that call before the answer", async () => {
+      const { h, oldCall, answers } = await invited(null);
+      expect(answers()).toEqual([]);
+      FakeWebSocket.latest().deliver(inDialogRequest(oldCall, "BYE"));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(h.ringing()).toBe(true);
+      expect(answers()).toEqual([]);
+    });
+
+    it("gets 480 from stop(), and does not ring during it", async () => {
+      const { h, answers } = await invited(null);
+      const rung = h.ringtoneCalls.filter((c) => c === "start").length;
+      void h.runtime.stop();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(answers()).toEqual(["480"]);
+      expect(h.ringtoneCalls.filter((c) => c === "start")).toHaveLength(rung);
+    });
   });
 });

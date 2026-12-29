@@ -25,3 +25,15 @@ describe("runtime/getStatus", () => {
     expect(fake.sentRuntimeMessages).toEqual([]);
   });
 });
+
+describe("heartbeat", () => {
+  it("looks for a dead connection and for a call that has ended unnoticed, every 10 s", async () => {
+    const { SipRuntime } = await import("../../src/offscreen/sip-runtime.js");
+    const checkLiveness = vi.spyOn(SipRuntime.prototype, "checkLiveness");
+    const checkCall = vi.spyOn(SipRuntime.prototype, "checkCall");
+    await import("../../src/offscreen/offscreen.js");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(checkLiveness).toHaveBeenCalledTimes(2);
+    expect(checkCall).toHaveBeenCalledTimes(2);
+  });
+});
