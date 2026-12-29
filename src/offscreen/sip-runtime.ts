@@ -193,6 +193,8 @@ export class SipRuntime {
   private phase: Phase = "stopped";
   private errors = new Set<ErrorCode>();
   private reconnecting = false;
+  /** The connection was lost, and the phone has not registered since. */
+  private connectionWasLost = false;
   private attempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private registerRetryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -568,6 +570,11 @@ export class SipRuntime {
             this.reconnectProgress = null;
             this.registrationExpiresAt = Date.now() + parseExpiresSeconds(response) * 1000;
             this.report();
+            // Only now: an SBC knows the new connection as this phone's once it has registered.
+            if (this.connectionWasLost) {
+              this.connectionWasLost = false;
+              this.sessions.connectionRestored();
+            }
           },
           onReject: (response) => {
             if (gen !== this.generation) {
@@ -639,7 +646,13 @@ export class SipRuntime {
   private createUa(config: RuntimeConfig): void {
     const { ua, registerer } = this.deps.factory.create(config, {
       onConnect: () => {},
-      onDisconnect: (error) => this.handleDisconnect(error),
+      onDisconnect: (error) => {
+        // A UA that rebuildUa() has replaced stops in the background, and its transport can
+        // still report its own end; that says nothing about the current connection.
+        if (this.ua === ua) {
+          this.handleDisconnect(error);
+        }
+      },
       onInvite: (invitation) => this.sessions.handleInvite(invitation as InvitationLike),
       onTransportMessage: (message) => this.noteInboundMessage(message)
     });
@@ -703,6 +716,11 @@ export class SipRuntime {
     }
   }
 
+  /** Called on the offscreen heartbeat, see CallSessionManager.connectionRestored(). */
+  checkCall(): void {
+    this.sessions.checkDialog();
+  }
+
   /**
    * Replace a wedged UA with a fresh one. SIP.js's transport hands the same never-settling
    * connect promise to every connect() call once an attempt is stuck (e.g. a socket orphaned
@@ -729,6 +747,8 @@ export class SipRuntime {
     }
     diag("sip", "WSS disconnected", { error: String(error) });
     this.reconnecting = true;
+    this.connectionWasLost = true;
+    this.sessions.connectionLost();
     this.registrationExpiresAt = null;
     this.scheduleReconnect(); // before reporting, so the status carries the countdown
     this.report();

@@ -39,8 +39,13 @@ export const realUaFactory: UaFactory = {
     }
     const ua = new UserAgent({
       uri,
-      // CRLF keepalive so a socket orphaned by system sleep is detected as dead within
-      // seconds (a send on it fails) instead of lingering until TCP gives up.
+      // CRLF keepalive, sent every 16 to 20 s. A send on a dead socket does not fail; what tells
+      // is the answer. If none (nor any other message) arrives within `keepAliveDebounce`, 10 s by
+      // default, the transport disconnects with an error, and the runtime reconnects. That needs a
+      // server that has answered one on this connection. One that never does (FreeSWITCH on its own
+      // ws port) is never taken for lost. There the liveness watchdog in sip-runtime.ts covers it,
+      // but only once the server has sent an OPTIONS; without any, a dead connection is noticed at
+      // the next REGISTER refresh.
       transportOptions: { server: config.serverUrl, keepAliveInterval: 20 },
       authorizationUsername: config.username,
       authorizationPassword: config.password,

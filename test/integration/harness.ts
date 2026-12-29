@@ -41,13 +41,13 @@ export function testUaFactory(): UaFactory {
   };
 }
 
-export function makeHarness() {
+export function makeHarness(factory: UaFactory = testUaFactory()) {
   const statuses: OffscreenStatus[] = [];
   // Records the ringtone calls the runtime makes, in order, so inbound tests can assert the
   // §9.4 behavior end to end without a DOM audio element.
   const ringtoneCalls: Array<"start" | "stop"> = [];
   const runtime = new SipRuntime({
-    factory: testUaFactory(),
+    factory,
     audio: {} as HTMLAudioElement,
     ringtone: {
       start: () => void ringtoneCalls.push("start"),

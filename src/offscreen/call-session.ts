@@ -9,6 +9,7 @@ import {
 import { CallState } from "../shared/state.js";
 import { type CallEvent, isCallInProgress, transition } from "./call-machine.js";
 import { diag } from "./diag-log.js";
+import { askForDialog } from "./dialog-check.js";
 import { attachRemoteAudio, MIC_CONSTRAINTS } from "./media.js";
 import type { RingtonePlayer } from "./ringtone.js";
 
@@ -62,6 +63,12 @@ export class CallSessionManager {
   private reinviting = false;
   /** The last talk or hold that arrived during that re-INVITE. */
   private waitingEvent: CallEvent | null = null;
+  /** The session that has outlived its connection, see connectionRestored(). */
+  private survivor: InvitationLike | null = null;
+  /** The dialog check under way; the outcome of any other one no longer counts. */
+  private dialogCheck: object | null = null;
+  /** An INVITE that waits for the outcome of that check. */
+  private waitingInvite: InvitationLike | null = null;
 
   constructor(private deps: CallSessionDeps) {}
 
@@ -83,6 +90,25 @@ export class CallSessionManager {
   }
 
   handleInvite(invitation: InvitationLike): void {
+    // The call in the slot may have ended without the phone being told, see connectionRestored().
+    // The next heartbeat would find out, but no timer may decide whether an INVITE can be
+    // answered: ask now, and let this INVITE wait for the outcome.
+    if (!this.waitingInvite && this.canCheckDialog()) {
+      this.waitingInvite = invitation;
+      this.sendDialogCheck();
+      return;
+    }
+    this.takeInvite(invitation);
+  }
+
+  /** The INVITE that waited for a dialog check, if any, unless its caller has given up. */
+  private releaseWaitingInvite(): InvitationLike | null {
+    const invitation = this.waitingInvite;
+    this.waitingInvite = null;
+    return invitation?.state === "Initial" ? invitation : null;
+  }
+
+  private takeInvite(invitation: InvitationLike): void {
     // A call-in-progress state with an empty slot is impossible by construction — a terminated
     // session clears the slot and applies the terminal event in one step — and there is nothing
     // in it to protect. Answering 486 here would cost the caller a full busy_delay_time and the
@@ -188,6 +214,7 @@ export class CallSessionManager {
 
   async terminate(): Promise<void> {
     this.clearResetTimer();
+    void this.releaseWaitingInvite()?.reject({ statusCode: 480 }).catch(() => {});
     const s = this.session;
     if (!s) {
       return;
@@ -335,6 +362,72 @@ export class CallSessionManager {
   }
 
   /**
+   * The phone has registered again after its connection was lost. Audio does not run over that
+   * connection, so a call can go on, but nothing may ever tell the phone that it has ended: a BYE
+   * sent meanwhile is lost, and a later one can still go to the old connection (measured with
+   * FreeSBC 0.10.1). So the other side is asked now, and on every heartbeat until
+   * the call is over. A session not yet established is left to the timers of SIP.js, which end
+   * an unanswered call after 60 s and one without an ACK after 32 s.
+   */
+  connectionRestored(): void {
+    this.survivor = this.session;
+    this.checkDialog();
+  }
+
+  /** The connection is gone: the timeout of a check that was sent on it says nothing about the call. */
+  connectionLost(): void {
+    this.survivor = null;
+    this.dialogCheck = null;
+    const waiting = this.releaseWaitingInvite();
+    if (waiting) {
+      this.takeInvite(waiting);
+    }
+  }
+
+  /** Called on every heartbeat. */
+  checkDialog(): void {
+    if (!this.dialogCheck && this.canCheckDialog()) {
+      this.sendDialogCheck();
+    }
+  }
+
+  private canCheckDialog(): boolean {
+    return this.session !== null && this.session === this.survivor && this.session.state === "Established";
+  }
+
+  /**
+   * Ask the other side whether it still has the call. Only 481 (it does not know the dialog) and
+   * 408 (no answer; SIP.js reports its own timeout so) mean that the call is gone (RFC 5057).
+   * Replaces a check under way, whose answer may be older than the end of the call.
+   */
+  private sendDialogCheck(): void {
+    const s = this.session;
+    const check = {};
+    this.dialogCheck = check;
+    const onAnswer = async (statusCode?: number): Promise<void> => {
+      if (this.dialogCheck !== check) {
+        return;
+      }
+      this.dialogCheck = null;
+      const waiting = this.releaseWaitingInvite();
+      if (this.session === s && (statusCode === 481 || statusCode === 408)) {
+        diag("call", "the other side no longer has the call", { statusCode });
+        // Ends the session on this side and releases its media; the state follows from `Terminated`.
+        await this.terminate();
+      }
+      if (waiting?.state === "Initial") {
+        this.takeInvite(waiting);
+      }
+    };
+    try {
+      askForDialog(s as never, (statusCode) => void onAnswer(statusCode));
+    } catch (e) {
+      diag("call", "dialog check could not be sent", { error: String(e) });
+      void onAnswer();
+    }
+  }
+
+  /**
    * Discard any session without signaling. Used when the transport is being rebuilt: the
    * old dialogs are bound to the dead connection (FreeSWITCH routes them via fs_path), so
    * a BYE could never be delivered anyway and the manager must be free to accept the next
@@ -342,6 +435,8 @@ export class CallSessionManager {
    */
   forceIdle(): void {
     this.clearResetTimer();
+    this.dialogCheck = null;
+    this.waitingInvite = null; // it came over the same connection
     this.session = null;
     this.mediaWired = false;
     this.setState(CallState.Idle);
@@ -369,6 +464,10 @@ export class CallSessionManager {
     this.session = null;
     this.mediaWired = false;
     this.apply(ev);
+    const waiting = this.releaseWaitingInvite();
+    if (waiting) {
+      this.takeInvite(waiting);
+    }
   }
 
   private wireMedia(): void {

@@ -1300,6 +1300,15 @@ Keep reconnecting with a backoff strategy as long as an Allow Site still exists.
 
 Stop reconnecting when there is no Allow Site.
 
+A call goes on while the connection is re-established, since its audio does not run over it. But a
+`BYE` sent meanwhile is lost, and a later one can still be sent to the old connection. So once the
+phone has registered again it asks the other side with an in-dialog `UPDATE` without SDP whether it
+still has the call (FreeSWITCH answers an `INFO` with 200 also after the call has ended), and again on every heartbeat (10 s) until the call is over. A `481` or `408` (also SIP.js's own
+timeout) ends the call on the phone's side; any other answer leaves it alone. A call whose
+connection was never lost is not checked. An `INVITE` that arrives while the phone still holds such a
+call does not wait for the heartbeat: the phone asks at once, and then rings, or answers `486` if the
+call goes on.
+
 ## 16.3 Media Failure
 
 Display, in a `Call audio` row added for the duration of the fault:
