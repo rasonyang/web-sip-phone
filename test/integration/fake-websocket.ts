@@ -2,17 +2,21 @@ import { header, isRequest, replyTo } from "./sip-fixtures.js";
 
 /**
  * In-memory WebSocket with a small SIP server behind it, for tests that need the real SIP.js
- * transport. The server accepts every REGISTER, and answers a keep-alive if `answersKeepAlive`.
+ * transport. The server accepts every REGISTER, answers a keep-alive if `answersKeepAlive`, and an
+ * UPDATE with `updateStatus`. An INFO gets 200 whether the call exists or not, as from FreeSWITCH.
  */
 export class FakeWebSocket {
   static instances: FakeWebSocket[] = [];
   static answersKeepAlive = true;
+  /** Response to an UPDATE; null for none. */
+  static updateStatus: number | null = 200;
   static latest(): FakeWebSocket {
     return FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
   }
   static reset(): void {
     FakeWebSocket.instances = [];
     FakeWebSocket.answersKeepAlive = true;
+    FakeWebSocket.updateStatus = 200;
   }
 
   binaryType = "blob";
@@ -43,6 +47,10 @@ export class FakeWebSocket {
     this.sent.push(data);
     if (isRequest(data, "REGISTER")) {
       this.deliver(replyTo(data, 200, "OK", { extraHeaders: [`Contact: ${header(data, "Contact")};expires=600`] }));
+    } else if (isRequest(data, "UPDATE") && FakeWebSocket.updateStatus !== null) {
+      this.deliver(replyTo(data, FakeWebSocket.updateStatus, "Reason"));
+    } else if (isRequest(data, "INFO")) {
+      this.deliver(replyTo(data, 200, "OK"));
     }
   }
 

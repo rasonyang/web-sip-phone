@@ -43,7 +43,9 @@ export const realUaFactory: UaFactory = {
       // is the answer. If none (nor any other message) arrives within `keepAliveDebounce`, 10 s by
       // default, the transport disconnects with an error, and the runtime reconnects. That needs a
       // server that has answered one on this connection. One that never does (FreeSWITCH on its own
-      // ws port) is never taken for lost; there the liveness watchdog in sip-runtime.ts covers it.
+      // ws port) is never taken for lost. There the liveness watchdog in sip-runtime.ts covers it,
+      // but only once the server has sent an OPTIONS; without any, a dead connection is noticed at
+      // the next REGISTER refresh.
       transportOptions: { server: config.serverUrl, keepAliveInterval: 20 },
       authorizationUsername: config.username,
       authorizationPassword: config.password,

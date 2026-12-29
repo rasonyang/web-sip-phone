@@ -9,6 +9,7 @@ import {
 import { CallState } from "../shared/state.js";
 import { type CallEvent, isCallInProgress, transition } from "./call-machine.js";
 import { diag } from "./diag-log.js";
+import { askForDialog } from "./dialog-check.js";
 import { attachRemoteAudio, MIC_CONSTRAINTS } from "./media.js";
 import type { RingtonePlayer } from "./ringtone.js";
 
@@ -62,6 +63,10 @@ export class CallSessionManager {
   private reinviting = false;
   /** The last talk or hold that arrived during that re-INVITE. */
   private waitingEvent: CallEvent | null = null;
+  /** The session that has outlived its connection, see checkDialog(). */
+  private survivor: InvitationLike | null = null;
+  /** The dialog check under way; the outcome of any other one no longer counts. */
+  private dialogCheck: object | null = null;
 
   constructor(private deps: CallSessionDeps) {}
 
@@ -331,6 +336,55 @@ export class CallSessionManager {
       if (execute) {
         await this.reinvite(s, waiting, state);
       }
+    }
+  }
+
+  /**
+   * The phone has registered again after its connection was lost. Audio does not run over that
+   * connection, so a call can go on, but nothing may ever tell the phone that it has ended: a BYE
+   * sent meanwhile is lost, and a later one can still go to the old connection (measured with
+   * FreeSBC 0.10.1). So the other side is asked now, and on every heartbeat until
+   * the call is over. A session not yet established is left to the timers of SIP.js, which end
+   * an unanswered call after 60 s and one without an ACK after 32 s.
+   */
+  connectionRestored(): void {
+    this.survivor = this.session;
+    this.checkDialog();
+  }
+
+  /** The connection is gone: the timeout of a check that was sent on it says nothing about the call. */
+  connectionLost(): void {
+    this.survivor = null;
+    this.dialogCheck = null;
+  }
+
+  /**
+   * Ask the other side whether it still has a call that has outlived its connection. Only 481 (it
+   * does not know the dialog) and 408 (no answer; SIP.js reports its own timeout so) mean that the
+   * call is gone (RFC 5057).
+   */
+  checkDialog(): void {
+    const s = this.session;
+    if (!s || s !== this.survivor || this.dialogCheck || s.state !== "Established") {
+      return;
+    }
+    const check = {};
+    this.dialogCheck = check;
+    try {
+      askForDialog(s as never, (statusCode) => {
+        if (this.dialogCheck !== check) {
+          return;
+        }
+        this.dialogCheck = null;
+        if (this.session === s && (statusCode === 481 || statusCode === 408)) {
+          diag("call", "the other side no longer has the call", { statusCode });
+          // Ends the session on this side and releases its media; the state follows from `Terminated`.
+          void this.terminate();
+        }
+      });
+    } catch (e) {
+      diag("call", "dialog check could not be sent", { error: String(e) });
+      this.dialogCheck = null;
     }
   }
 

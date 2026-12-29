@@ -79,36 +79,140 @@ describe("keep-alive over the real SIP.js transport", () => {
     expect(h.last()).toMatchObject({ phase: "ready", reconnecting: false });
   });
 
-  it("the server stops answering during a call: the phone reconnects and does not end the call", async () => {
+  it("a transport that resync() has replaced does not take the new one down", async () => {
     const h = await registered();
     const first = FakeWebSocket.latest();
-    const response = (start: string): Promise<string> =>
-      vi.waitFor(() => {
-        const found = first.sent.find((m) => m.startsWith(start) && /^CSeq: \d+ INVITE/m.test(m));
-        expect(found).toBeDefined();
-        return found!;
-      });
-    const { raw, dialog } = serverInvite({ user: "1001", domain: "voice.example.com" });
-    first.deliver(raw);
-    learnClientTag(await response("SIP/2.0 180"), dialog);
-    first.deliver(notify(dialog, "talk"));
-    first.deliver(ackFor(await response("SIP/2.0 200"), dialog));
-    await vi.advanceTimersByTimeAsync(30_000); // at least one keep-alive is answered
+    await vi.advanceTimersByTimeAsync(30_000);
+    first.dead = true;
+    h.runtime.resync();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(h.last()).toMatchObject({ phase: "ready", reconnecting: false });
+
+    const before = h.statuses.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.statuses.slice(before).some((s) => s.reconnecting || s.phase !== "ready")).toBe(false);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(registers(FakeWebSocket.latest())).toBe(1);
+  });
+});
+
+/** An answered call on a connection on which at least one keep-alive has been answered. */
+async function inCall() {
+  const h = await registered();
+  const first = FakeWebSocket.latest();
+  const response = (start: string): Promise<string> =>
+    vi.waitFor(() => {
+      const found = first.sent.find((m) => m.startsWith(start) && /^CSeq: \d+ INVITE/m.test(m));
+      expect(found).toBeDefined();
+      return found!;
+    });
+  const { raw, dialog } = serverInvite({ user: "1001", domain: "voice.example.com" });
+  first.deliver(raw);
+  learnClientTag(await response("SIP/2.0 180"), dialog);
+  first.deliver(notify(dialog, "talk"));
+  first.deliver(ackFor(await response("SIP/2.0 200"), dialog));
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(h.last().callInProgress).toBe(true);
+  return { h, dialog, first };
+}
+
+const count = (method: string): number =>
+  FakeWebSocket.instances.flatMap((ws) => ws.sent).filter((m) => isRequest(m, method)).length;
+
+async function expectNextInviteRings(): Promise<void> {
+  const ws = FakeWebSocket.latest();
+  const { raw, dialog } = serverInvite({ user: "1001", domain: "voice.example.com" });
+  ws.deliver(raw);
+  await vi.waitFor(() => {
+    const answer = ws.sent.find((m) => /^SIP\/2\.0 (180|4)/.test(m) && m.includes(dialog.callId));
+    expect(answer).toMatch(/^SIP\/2\.0 180/);
+  });
+}
+
+describe("the connection dies during a call", () => {
+  it("control: a call whose connection lives is never checked", async () => {
+    const { h } = await inCall();
+    h.runtime.checkCall();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(count("UPDATE")).toBe(0);
+    expect(h.last().callInProgress).toBe(true);
+  });
+
+  it("the other side hangs up after the reconnect and its BYE is lost: the next check ends the call", async () => {
+    const { h, first } = await inCall();
+    first.dead = true;
+    await vi.advanceTimersByTimeAsync(RECONNECTED_MS);
+    h.runtime.checkCall(); // the heartbeat
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(count("UPDATE")).toBe(2);
     expect(h.last().callInProgress).toBe(true);
 
+    FakeWebSocket.updateStatus = 481;
+    h.runtime.checkCall();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(h.last().callInProgress).toBe(false);
+    await expectNextInviteRings();
+    const checks = count("UPDATE");
+    h.runtime.checkCall(); // the next call has not outlived a connection
+    expect(count("UPDATE")).toBe(checks);
+  });
+
+  it("the other side still has the call: the phone reconnects and does not end it", async () => {
+    const { h, dialog, first } = await inCall();
     first.dead = true;
     const before = h.statuses.length;
-    await vi.advanceTimersByTimeAsync(RECONNECTED_MS);
+    await vi.advanceTimersByTimeAsync(RECONNECTED_MS + 60_000);
 
     const second = FakeWebSocket.latest();
     expect(FakeWebSocket.instances).toHaveLength(2);
     expect(h.last()).toMatchObject({ phase: "ready", reconnecting: false, callInProgress: true });
     expect(h.statuses.slice(before).every((s) => s.callInProgress)).toBe(true);
-    expect([...first.sent, ...second.sent].some((m) => isRequest(m, "BYE"))).toBe(false);
+    expect(count("UPDATE")).toBe(1);
+    expect(count("BYE")).toBe(0);
 
     // The call is still there for the other side: its BYE over the new connection ends it.
     second.deliver(inDialogRequest(dialog, "BYE"));
     await vi.waitFor(() => expect(h.last().callInProgress).toBe(false));
     expect(second.sent.some((m) => m.startsWith("SIP/2.0 200") && /^CSeq: \d+ BYE/m.test(m))).toBe(true);
+  });
+
+  it("the other side hung up meanwhile (481): the call ends and the next INVITE rings", async () => {
+    const { h, first } = await inCall();
+    first.dead = true; // the BYE is lost with it
+    FakeWebSocket.updateStatus = 481;
+    await vi.advanceTimersByTimeAsync(RECONNECTED_MS);
+    expect(h.last()).toMatchObject({ phase: "ready", callInProgress: false });
+    await expectNextInviteRings();
+  });
+
+  it("nobody answers for the call (408): it ends and the next INVITE rings", async () => {
+    const { h, first } = await inCall();
+    first.dead = true;
+    FakeWebSocket.updateStatus = null;
+    await vi.advanceTimersByTimeAsync(RECONNECTED_MS + 32_000);
+    expect(h.last()).toMatchObject({ phase: "ready", callInProgress: false });
+    await expectNextInviteRings();
+  });
+
+  it("any other refusal says nothing about the call, which stays", async () => {
+    const { h, first } = await inCall();
+    first.dead = true;
+    FakeWebSocket.updateStatus = 501;
+    await vi.advanceTimersByTimeAsync(RECONNECTED_MS + 60_000);
+    expect(h.last()).toMatchObject({ phase: "ready", callInProgress: true });
+  });
+
+  it("the check is lost with a second connection: its timeout does not end the call", async () => {
+    const { h, first } = await inCall();
+    first.dead = true;
+    FakeWebSocket.updateStatus = null;
+    while (count("UPDATE") === 0) await vi.advanceTimersByTimeAsync(100);
+    const second = FakeWebSocket.latest();
+    second.close();
+    FakeWebSocket.updateStatus = 200;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    expect(count("UPDATE")).toBe(2);
+    expect(h.last()).toMatchObject({ phase: "ready", callInProgress: true });
   });
 });

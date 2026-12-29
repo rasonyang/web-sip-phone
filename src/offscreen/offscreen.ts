@@ -43,6 +43,7 @@ setInterval(() => {
     // FreeSWITCH pings registered contacts with OPTIONS; prolonged silence after pings
     // have been observed means the socket is dead even if no close event ever fired.
     runtime.checkLiveness(now);
+    runtime.checkCall();
   }
   lastBeat = now;
 }, HEARTBEAT_INTERVAL_MS);
